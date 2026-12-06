@@ -1,0 +1,15 @@
+services:
+  medstudy:
+    build: .
+    # Or use a prebuilt image instead of building (see README):
+      image: ghcr.io/friendtilldawn/CoMed:latest
+    container_name: medstudy
+    restart: unless-stopped
+    ports:
+      - "8484:8000"          # open http://<truenas-ip>:8484
+    environment:
+      TZ: Asia/Jakarta
+      PUID: "568"            # TrueNAS "apps" user
+      PGID: "568"
+    volumes:
+      - /mnt/tank/appData/medstudy/data:/data   # change "tank" to your pool name
