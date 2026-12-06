@@ -2,7 +2,7 @@ services:
   medstudy:
     build: .
     # Or use a prebuilt image instead of building (see README):
-      image: ghcr.io/friendtilldawn/CoMed:latest
+      image: ghcr.io/friendtilldawn/comed:latest
     container_name: medstudy
     restart: unless-stopped
     ports:
