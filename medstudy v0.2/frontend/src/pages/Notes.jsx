@@ -1,0 +1,322 @@
+import { useEffect, useRef, useState } from 'react'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { api } from '../api'
+import { ImageButton } from '../components/CardEditor'
+import Icon from '../components/Icon'
+import { BackLink, ConfirmButton, ErrorBox, Markdown, Spinner } from '../components/ui'
+import { useAuth, useLoad, useT, useToast } from '../context'
+import { systemName } from '../util'
+
+const TOPIC_TEMPLATE = {
+  id: `## Definisi
+
+## Kriteria diagnosis
+
+## Manifestasi klinis
+-
+
+## Pemeriksaan penunjang
+1.
+
+## Diagnosis banding
+
+## Tatalaksana
+- **Non-farmakologis:**
+- **Farmakologis:**
+
+> [!REDFLAG]
+>
+
+## Komplikasi & prognosis
+
+## Kapan merujuk
+
+> [!PEARL]
+>
+
+## Patofisiologi (opsional)
+`,
+  en: `## Definition
+
+## Diagnostic criteria
+
+## Clinical features
+-
+
+## Investigations
+1.
+
+## Differential diagnosis
+
+## Management
+- **Non-pharmacological:**
+- **Pharmacological:**
+
+> [!REDFLAG]
+>
+
+## Complications & prognosis
+
+## When to refer
+
+> [!PEARL]
+>
+
+## Pathophysiology (optional)
+`,
+}
+
+const SYSTEM_TEMPLATE = {
+  id: `## Ringkasan high-yield
+
+| Penyakit | Kunci diagnosis | Penunjang | Tatalaksana awal | Red flag |
+|---|---|---|---|---|
+|  |  |  |  |  |
+
+## Pendekatan keluhan utama
+
+## Obat yang sering dipakai
+| Obat | Dosis | Catatan |
+|---|---|---|
+|  |  |  |
+`,
+  en: `## High-yield summary
+
+| Disease | Diagnostic key | Tests | First-line treatment | Red flags |
+|---|---|---|---|---|
+|  |  |  |  |  |
+
+## Approach to chief complaints
+
+## Common drugs
+| Drug | Dose | Notes |
+|---|---|---|
+|  |  |  |
+`,
+}
+
+function useFontScale() {
+  const [scale, setScale] = useState(() => Number(localStorage.getItem('ms_note_scale') || 1))
+  useEffect(() => localStorage.setItem('ms_note_scale', scale), [scale])
+  return [scale, setScale]
+}
+
+export function NoteView() {
+  const { id } = useParams()
+  const { t, lang } = useT()
+  const { user } = useAuth()
+  const toast = useToast()
+  const { data: n, error, loading, reload } = useLoad(() => api.get(`/api/notes/${id}`), [id])
+  const [scale, setScale] = useFontScale()
+
+  if (loading && !n) return <Spinner />
+  if (error) return <ErrorBox error={error} onRetry={reload} />
+  const back = n.topic ? `/topics/${n.topic.id}?tab=notes` : `/systems/${n.system.id}?tab=notes`
+
+  const markRead = async () => {
+    await api.post(`/api/topics/${n.topic.id}/notes-read`, { value: true })
+    toast(t('marked_read'))
+  }
+
+  return (
+    <div className="page note-page">
+      <BackLink to={back}>{n.topic ? n.topic.name : `${n.system.icon} ${systemName(n.system, lang)}`}</BackLink>
+      <header className="note-head">
+        <span className={`note-kind note-${n.kind}`}>{t('note_kind_' + n.kind)}</span>
+        <h1>{n.title || t('untitled')}</h1>
+        <div className="note-tools">
+          <span className="muted small">{t('updated')} {new Date(n.updated_at * 1000).toLocaleDateString(lang === 'id' ? 'id-ID' : 'en-GB')}</span>
+          <div className="font-size" role="group" aria-label={t('text_size')}>
+            <button onClick={() => setScale((s) => Math.max(0.85, +(s - 0.1).toFixed(2)))}>A−</button>
+            <button onClick={() => setScale((s) => Math.min(1.5, +(s + 0.1).toFixed(2)))}>A+</button>
+          </div>
+          {n.can_edit && (
+            <Link to={`/notes/${n.id}/edit`} className="btn btn-small btn-ghost">
+              <Icon name="edit" size={16} /> {t('edit')}
+            </Link>
+          )}
+        </div>
+      </header>
+      {n.body.trim() ? (
+        <div style={{ '--note-scale': scale }}>
+          <Markdown text={n.body} withToc className="note-prose" />
+        </div>
+      ) : (
+        <p className="muted">{t('empty_note')}</p>
+      )}
+      {n.topic && (
+        <div className="note-foot">
+          <button className="btn btn-primary" onClick={markRead}>
+            <Icon name="check" size={18} /> {t('mark_read')}
+          </button>
+          <Link className="btn btn-ghost" to={`/study/learn?topic_id=${n.topic.id}`}>{t('learn_cards_now')}</Link>
+        </div>
+      )}
+    </div>
+  )
+}
+
+export function NoteEditor() {
+  const { id } = useParams()
+  const [sp] = useSearchParams()
+  const { t, lang, errorText } = useT()
+  const toast = useToast()
+  const nav = useNavigate()
+  const isNew = !id
+  const topicId = sp.get('topic_id')
+  const systemId = sp.get('system_id')
+  const [title, setTitle] = useState('')
+  const [kind, setKind] = useState(sp.get('kind') || 'full')
+  const [body, setBody] = useState('')
+  const [view, setView] = useState('write')
+  const [dirty, setDirty] = useState(false)
+  const [loaded, setLoaded] = useState(isNew)
+  const [ctx, setCtx] = useState(null)
+  const ref = useRef(null)
+
+  useEffect(() => {
+    if (isNew) {
+      if (topicId) api.get(`/api/topics/${topicId}`).then((tp) => {
+        setCtx({ topic: tp, system: tp.system })
+        setTitle(tp.name)
+      })
+      else if (systemId) api.get(`/api/systems/${systemId}`).then((s) => {
+        setCtx({ system: s })
+        setTitle(`${kind === 'summary' ? (lang === 'id' ? 'Ringkasan' : 'Summary') : (lang === 'id' ? 'Catatan' : 'Notes')} ${systemName(s, lang)}`)
+      })
+      return
+    }
+    api.get(`/api/notes/${id}`).then((n) => {
+      setTitle(n.title || '')
+      setKind(n.kind)
+      setBody(n.body)
+      setCtx({ topic: n.topic, system: n.system })
+      setLoaded(true)
+    })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id])
+
+  useEffect(() => {
+    const warn = (e) => {
+      if (dirty) {
+        e.preventDefault()
+        e.returnValue = ''
+      }
+    }
+    window.addEventListener('beforeunload', warn)
+    return () => window.removeEventListener('beforeunload', warn)
+  }, [dirty])
+
+  const save = async () => {
+    try {
+      if (isNew) {
+        const r = await api.post('/api/notes', { title, kind, body, topic_id: topicId ? Number(topicId) : null, system_id: systemId ? Number(systemId) : null })
+        setDirty(false)
+        toast(t('saved'))
+        nav(`/notes/${r.id}`, { replace: true })
+      } else {
+        await api.patch(`/api/notes/${id}`, { title, kind, body })
+        setDirty(false)
+        toast(t('saved'))
+        nav(`/notes/${id}`)
+      }
+    } catch (e) {
+      toast(errorText(e), 'error')
+    }
+  }
+
+  useEffect(() => {
+    const onKey = (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === 's') {
+        e.preventDefault()
+        save()
+      }
+    }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  })
+
+  const update = (v) => {
+    setBody(v)
+    setDirty(true)
+  }
+  const wrap = (before, after = '', placeholder = '') => {
+    const el = ref.current
+    const s = el?.selectionStart ?? body.length
+    const e = el?.selectionEnd ?? body.length
+    const sel = body.slice(s, e) || placeholder
+    update(body.slice(0, s) + before + sel + after + body.slice(e))
+    requestAnimationFrame(() => {
+      el?.focus()
+      if (el) {
+        el.selectionStart = s + before.length
+        el.selectionEnd = s + before.length + sel.length
+      }
+    })
+  }
+  const insertBlock = (text) => {
+    const el = ref.current
+    const s = el?.selectionStart ?? body.length
+    const pre = s > 0 && body[s - 1] !== '\n' ? '\n\n' : ''
+    update(body.slice(0, s) + pre + text + body.slice(s))
+  }
+  const template = () => {
+    const tpl = (topicId || ctx?.topic ? TOPIC_TEMPLATE : SYSTEM_TEMPLATE)[lang] || TOPIC_TEMPLATE.id
+    update(body.trim() ? `${body}\n\n${tpl}` : tpl)
+  }
+  const remove = async () => {
+    await api.del(`/api/notes/${id}`)
+    nav(ctx?.topic ? `/topics/${ctx.topic.id}?tab=notes` : `/systems/${ctx?.system?.id}?tab=notes`)
+  }
+
+  if (!loaded) return <Spinner />
+
+  return (
+    <div className="page editor-page">
+      <header className="editor-head">
+        <button className="btn btn-ghost btn-small" onClick={() => nav(-1)}><Icon name="left" size={16} /> {t('back')}</button>
+        <span className="muted small">{ctx?.topic?.name || systemName(ctx?.system, lang)}</span>
+        <button className="btn btn-primary" onClick={save}>{t('save')}</button>
+      </header>
+      <input className="title-input" value={title} onChange={(e) => { setTitle(e.target.value); setDirty(true) }} placeholder={t('title')} />
+      <div className="editor-meta">
+        <select value={kind} onChange={(e) => { setKind(e.target.value); setDirty(true) }}>
+          {['full', 'summary', 'other'].map((k) => <option key={k} value={k}>{t('note_kind_' + k)}</option>)}
+        </select>
+        <div className="segmented small-seg">
+          <button className={view === 'write' ? 'on' : ''} onClick={() => setView('write')}>{t('write')}</button>
+          <button className={view === 'preview' ? 'on' : ''} onClick={() => setView('preview')}>{t('preview')}</button>
+          <button className={`desk-only ${view === 'split' ? 'on' : ''}`} onClick={() => setView('split')}>{t('split')}</button>
+        </div>
+      </div>
+      <div className="toolbar">
+        <button onClick={() => wrap('\n## ', '', t('heading'))} title={t('heading')}>H2</button>
+        <button onClick={() => wrap('\n### ', '', t('heading'))} title={t('heading')}>H3</button>
+        <button onClick={() => wrap('**', '**', 'teks')} title="Bold"><b>B</b></button>
+        <button onClick={() => wrap('*', '*', 'teks')} title="Italic"><i>I</i></button>
+        <button onClick={() => wrap('\n- ', '', 'poin')}>• {t('list')}</button>
+        <button onClick={() => insertBlock('| Kolom 1 | Kolom 2 |\n|---|---|\n|  |  |\n')}>{t('table')}</button>
+        <button className="tb-red" onClick={() => insertBlock('> [!REDFLAG]\n> \n')}>Red flag</button>
+        <button className="tb-pearl" onClick={() => insertBlock('> [!PEARL]\n> \n')}>Pearl</button>
+        <button onClick={() => insertBlock('> [!NOTE]\n> \n')}>{t('callout_note')}</button>
+        <ImageButton targetRef={ref} value={body} setValue={update} />
+        <button className="tb-template" onClick={template}><Icon name="layers" size={15} /> {t('insert_template')}</button>
+      </div>
+      <div className={`editor-area view-${view}`}>
+        {view !== 'preview' && (
+          <textarea ref={ref} className="editor-text" value={body} onChange={(e) => update(e.target.value)} placeholder={t('note_placeholder')} spellCheck={false} />
+        )}
+        {view !== 'write' && (
+          <div className="editor-render">
+            <Markdown text={body} className="note-prose" />
+          </div>
+        )}
+      </div>
+      {!isNew && (
+        <div className="danger-zone">
+          <ConfirmButton onConfirm={remove}>{t('delete_note')}</ConfirmButton>
+        </div>
+      )}
+    </div>
+  )
+}
