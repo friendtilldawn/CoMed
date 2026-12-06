@@ -1,0 +1,330 @@
+"""SQLite database: connection helpers, schema and lightweight migrations."""
+import json
+import os
+import sqlite3
+import time
+from contextlib import contextmanager
+
+DATA_DIR = os.environ.get("DATA_DIR", "/data")
+DB_PATH = os.path.join(DATA_DIR, "medstudy.db")
+MEDIA_DIR = os.path.join(DATA_DIR, "media")
+FILES_DIR = os.path.join(DATA_DIR, "files")
+TMP_DIR = os.path.join(DATA_DIR, "tmp")
+
+SCHEMA_VERSION = 2
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+
+CREATE TABLE IF NOT EXISTS users (
+  id INTEGER PRIMARY KEY,
+  username TEXT UNIQUE NOT NULL COLLATE NOCASE,
+  password_hash TEXT NOT NULL,
+  display_name TEXT,
+  is_admin INTEGER NOT NULL DEFAULT 0,
+  can_edit INTEGER NOT NULL DEFAULT 1,
+  lang TEXT NOT NULL DEFAULT 'id',
+  settings TEXT NOT NULL DEFAULT '{}',
+  created_at INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+  token TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at INTEGER,
+  expires_at INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS courses (
+  id INTEGER PRIMARY KEY,
+  title TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  icon TEXT DEFAULT '📚',
+  color TEXT DEFAULT '#0E6B66',
+  owner_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  visibility TEXT NOT NULL DEFAULT 'private',
+  auto_enroll INTEGER NOT NULL DEFAULT 0,
+  position INTEGER NOT NULL DEFAULT 0,
+  copied_from INTEGER,
+  created_at INTEGER,
+  updated_at INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS course_members (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  course_id INTEGER NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
+  joined_at INTEGER,
+  share_progress INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (user_id, course_id)
+);
+CREATE INDEX IF NOT EXISTS idx_members_course ON course_members(course_id);
+
+CREATE TABLE IF NOT EXISTS themes (
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  light TEXT NOT NULL DEFAULT '{}',
+  dark TEXT NOT NULL DEFAULT '{}',
+  font TEXT NOT NULL DEFAULT 'jakarta',
+  radius TEXT NOT NULL DEFAULT 'default',
+  created_by INTEGER,
+  created_at INTEGER,
+  updated_at INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS systems (
+  id INTEGER PRIMARY KEY,
+  course_id INTEGER REFERENCES courses(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  name_en TEXT,
+  icon TEXT DEFAULT '📘',
+  color TEXT DEFAULT '#0F6E6A',
+  position INTEGER NOT NULL DEFAULT 0,
+  description TEXT DEFAULT '',
+  created_at INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS topics (
+  id INTEGER PRIMARY KEY,
+  system_id INTEGER NOT NULL REFERENCES systems(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  name_en TEXT,
+  unit TEXT DEFAULT '',
+  kind TEXT NOT NULL DEFAULT 'disease',
+  position INTEGER NOT NULL DEFAULT 0,
+  description TEXT DEFAULT '',
+  created_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_topics_system ON topics(system_id, position);
+
+CREATE TABLE IF NOT EXISTS notes (
+  id INTEGER PRIMARY KEY,
+  system_id INTEGER REFERENCES systems(id) ON DELETE CASCADE,
+  topic_id INTEGER REFERENCES topics(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL DEFAULT 'full',
+  title TEXT,
+  body TEXT NOT NULL DEFAULT '',
+  updated_at INTEGER,
+  updated_by INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_notes_system ON notes(system_id);
+CREATE INDEX IF NOT EXISTS idx_notes_topic ON notes(topic_id);
+
+CREATE TABLE IF NOT EXISTS cards (
+  id INTEGER PRIMARY KEY,
+  topic_id INTEGER NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
+  type TEXT NOT NULL DEFAULT 'basic',
+  format TEXT NOT NULL DEFAULT 'md',
+  front TEXT NOT NULL DEFAULT '',
+  back TEXT NOT NULL DEFAULT '',
+  extra TEXT NOT NULL DEFAULT '',
+  back_has_front INTEGER NOT NULL DEFAULT 0,
+  cloze_ord INTEGER NOT NULL DEFAULT 0,
+  group_id TEXT,
+  category TEXT NOT NULL DEFAULT 'other',
+  tags TEXT NOT NULL DEFAULT '',
+  position INTEGER NOT NULL DEFAULT 0,
+  source TEXT NOT NULL DEFAULT 'manual',
+  anki_guid TEXT,
+  anki_ord INTEGER,
+  created_at INTEGER,
+  updated_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_cards_topic ON cards(topic_id, position);
+CREATE INDEX IF NOT EXISTS idx_cards_group ON cards(group_id);
+CREATE INDEX IF NOT EXISTS idx_cards_anki ON cards(anki_guid, anki_ord);
+
+CREATE TABLE IF NOT EXISTS card_progress (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  card_id INTEGER NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+  state TEXT NOT NULL DEFAULT 'new',
+  due INTEGER,
+  stability REAL,
+  difficulty REAL,
+  last_review INTEGER,
+  reps INTEGER NOT NULL DEFAULT 0,
+  lapses INTEGER NOT NULL DEFAULT 0,
+  fsrs TEXT,
+  flagged INTEGER NOT NULL DEFAULT 0,
+  suspended INTEGER NOT NULL DEFAULT 0,
+  introduced_at INTEGER,
+  PRIMARY KEY (user_id, card_id)
+);
+CREATE INDEX IF NOT EXISTS idx_progress_due ON card_progress(user_id, state, due);
+
+CREATE TABLE IF NOT EXISTS review_log (
+  id INTEGER PRIMARY KEY,
+  user_id INTEGER NOT NULL,
+  card_id INTEGER NOT NULL,
+  rating INTEGER NOT NULL,
+  mode TEXT NOT NULL DEFAULT 'review',
+  reviewed_at INTEGER NOT NULL,
+  elapsed_ms INTEGER,
+  was_new INTEGER NOT NULL DEFAULT 0,
+  state_before TEXT,
+  prev TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_log_user_time ON review_log(user_id, reviewed_at);
+
+CREATE TABLE IF NOT EXISTS user_topics (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  topic_id INTEGER NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
+  notes_read_at INTEGER,
+  completed_at INTEGER,
+  unlocked INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (user_id, topic_id)
+);
+
+CREATE TABLE IF NOT EXISTS resources (
+  id INTEGER PRIMARY KEY,
+  system_id INTEGER REFERENCES systems(id) ON DELETE CASCADE,
+  topic_id INTEGER REFERENCES topics(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL DEFAULT 'guideline',
+  title TEXT NOT NULL,
+  organization TEXT DEFAULT '',
+  year INTEGER,
+  url TEXT DEFAULT '',
+  file_name TEXT,
+  file_orig TEXT,
+  description TEXT DEFAULT '',
+  position INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS videos (
+  id INTEGER PRIMARY KEY,
+  system_id INTEGER REFERENCES systems(id) ON DELETE CASCADE,
+  topic_id INTEGER REFERENCES topics(id) ON DELETE CASCADE,
+  title TEXT NOT NULL,
+  url TEXT NOT NULL,
+  video_id TEXT,
+  list_id TEXT,
+  start_seconds INTEGER NOT NULL DEFAULT 0,
+  channel TEXT DEFAULT '',
+  description TEXT DEFAULT '',
+  position INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS rotations (
+  id INTEGER PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  system_id INTEGER REFERENCES systems(id) ON DELETE SET NULL,
+  name TEXT NOT NULL,
+  start_date TEXT,
+  end_date TEXT,
+  exam_date TEXT,
+  active INTEGER NOT NULL DEFAULT 1,
+  created_at INTEGER
+);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS search_index USING fts5(
+  kind UNINDEXED, ref_id UNINDEXED, title, body,
+  tokenize = 'unicode61 remove_diacritics 2'
+);
+"""
+
+
+def now() -> int:
+    return int(time.time())
+
+
+def connect() -> sqlite3.Connection:
+    con = sqlite3.connect(DB_PATH, timeout=30, check_same_thread=False)
+    con.row_factory = sqlite3.Row
+    con.execute("PRAGMA foreign_keys = ON")
+    con.execute("PRAGMA busy_timeout = 30000")
+    return con
+
+
+def get_db():
+    """FastAPI dependency: one connection per request, committed at the end."""
+    con = connect()
+    try:
+        yield con
+        con.commit()
+    except Exception:
+        con.rollback()
+        raise
+    finally:
+        con.close()
+
+
+@contextmanager
+def db_session():
+    con = connect()
+    try:
+        yield con
+        con.commit()
+    except Exception:
+        con.rollback()
+        raise
+    finally:
+        con.close()
+
+
+def init_db():
+    for d in (DATA_DIR, MEDIA_DIR, FILES_DIR, TMP_DIR):
+        os.makedirs(d, exist_ok=True)
+    con = connect()
+    try:
+        con.execute("PRAGMA journal_mode = WAL")
+        con.executescript(SCHEMA)
+        if "course_id" not in _columns(con, "systems"):
+            con.execute("ALTER TABLE systems ADD COLUMN course_id INTEGER REFERENCES courses(id) ON DELETE CASCADE")
+        con.execute("CREATE INDEX IF NOT EXISTS idx_systems_course ON systems(course_id, position)")
+        row = con.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
+        version = int(row["value"]) if row else SCHEMA_VERSION
+        if version < 2:
+            _migrate_v2(con)
+        set_meta(con, "schema_version", SCHEMA_VERSION)
+        con.commit()
+    finally:
+        con.close()
+
+
+def _columns(con, table) -> set:
+    return {r[1] for r in con.execute(f"PRAGMA table_info({table})")}
+
+
+def _migrate_v2(con):
+    """v1 had one shared set of systems. Move them into a featured course every user is enrolled in."""
+    orphans = con.execute("SELECT COUNT(*) FROM systems WHERE course_id IS NULL").fetchone()[0]
+    if not orphans:
+        return
+    admin = con.execute("SELECT id FROM users WHERE is_admin=1 ORDER BY id LIMIT 1").fetchone()
+    t = now()
+    cid = con.execute(
+        "INSERT INTO courses(title, description, icon, color, owner_id, visibility, auto_enroll, created_at, updated_at)"
+        " VALUES (?,?,?,?,?, 'featured', 1, ?, ?)",
+        ("Kurikulum Koas", "Kurikulum klinis bersama untuk semua pengguna.", "🩺", "#0E6B66",
+         admin["id"] if admin else None, t, t),
+    ).lastrowid
+    con.execute("UPDATE systems SET course_id=? WHERE course_id IS NULL", (cid,))
+    con.execute("INSERT OR IGNORE INTO course_members(user_id, course_id, joined_at) SELECT id, ?, ? FROM users", (cid, t))
+
+
+def get_meta(con, key, default=None):
+    row = con.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+    return row["value"] if row else default
+
+
+def set_meta(con, key, value):
+    con.execute(
+        "INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        (key, str(value)),
+    )
+
+
+def row_to_dict(row):
+    return dict(row) if row is not None else None
+
+
+def rows_to_list(rows):
+    return [dict(r) for r in rows]
+
+
+def loads(s, default=None):
+    try:
+        return json.loads(s) if s else default
+    except (TypeError, ValueError):
+        return default

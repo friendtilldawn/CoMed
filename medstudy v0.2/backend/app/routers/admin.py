@@ -1,0 +1,159 @@
+"""Admin panel endpoints: overview, all courses, site settings, custom themes."""
+import json
+import os
+import re
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
+
+from ..common import day_start_ts, get_current_user, require_admin, user_settings
+from ..db import DATA_DIR, DB_PATH, get_db, now, rows_to_list, set_meta
+
+router = APIRouter(prefix="/api")
+
+THEME_KEYS = ("bg", "surface", "surface2", "ink", "ink2", "line", "brand", "amber", "trace", "good")
+FONTS = ("jakarta", "serif", "system", "rounded")
+RADII = ("sharp", "default", "round")
+HEX = re.compile(r"^#(?:[0-9a-fA-F]{3}){1,2}$")
+
+
+def _dir_size(path) -> int:
+    total = 0
+    for root, _dirs, files in os.walk(path):
+        for f in files:
+            try:
+                total += os.path.getsize(os.path.join(root, f))
+            except OSError:
+                pass
+    return total
+
+
+@router.get("/admin/overview")
+def overview(admin=Depends(require_admin), con=Depends(get_db)):
+    t = now()
+    one = lambda q, *a: con.execute(q, a).fetchone()[0]  # noqa: E731
+    vis = {r[0]: r[1] for r in con.execute("SELECT visibility, COUNT(*) FROM courses GROUP BY visibility")}
+    return {
+        "users": one("SELECT COUNT(*) FROM users"),
+        "active_7d": one("SELECT COUNT(DISTINCT user_id) FROM review_log WHERE reviewed_at>=?", t - 7 * 86400),
+        "courses": vis,
+        "cards": one("SELECT COUNT(*) FROM cards"),
+        "notes": one("SELECT COUNT(*) FROM notes"),
+        "resources": one("SELECT COUNT(*) FROM resources"),
+        "videos": one("SELECT COUNT(*) FROM videos"),
+        "reviews_today": one("SELECT COUNT(*) FROM review_log WHERE reviewed_at>=?", day_start_ts(user_settings(admin))),
+        "reviews_7d": one("SELECT COUNT(*) FROM review_log WHERE reviewed_at>=?", t - 7 * 86400),
+        "db_bytes": os.path.getsize(DB_PATH) if os.path.exists(DB_PATH) else 0,
+        "media_bytes": _dir_size(os.path.join(DATA_DIR, "media")),
+        "files_bytes": _dir_size(os.path.join(DATA_DIR, "files")),
+    }
+
+
+@router.get("/admin/courses")
+def all_courses(admin=Depends(require_admin), con=Depends(get_db)):
+    return rows_to_list(con.execute(
+        """SELECT c.*, u.display_name AS owner_name, u.username AS owner_username,
+             (SELECT COUNT(*) FROM systems s WHERE s.course_id=c.id) AS systems_count,
+             (SELECT COUNT(*) FROM cards k JOIN topics t ON t.id=k.topic_id JOIN systems s ON s.id=t.system_id
+                WHERE s.course_id=c.id) AS cards_count,
+             (SELECT COUNT(*) FROM course_members m WHERE m.course_id=c.id) AS members_count
+           FROM courses c LEFT JOIN users u ON u.id=c.owner_id
+           ORDER BY CASE c.visibility WHEN 'featured' THEN 0 WHEN 'public' THEN 1 ELSE 2 END, c.position, c.id"""))
+
+
+class SiteIn(BaseModel):
+    site_name: str | None = None
+    allow_registration: bool | None = None
+    leaderboards: bool | None = None
+    default_lang: str | None = None
+
+
+@router.get("/admin/site")
+def get_site(admin=Depends(require_admin), con=Depends(get_db)):
+    from .auth_routes import site_settings
+    return site_settings(con)
+
+
+@router.patch("/admin/site")
+def update_site(data: SiteIn, admin=Depends(require_admin), con=Depends(get_db)):
+    from .auth_routes import site_settings
+    if data.site_name is not None:
+        name = data.site_name.strip()[:40] or "MedStudy"
+        set_meta(con, "site_site_name", name)
+    if data.allow_registration is not None:
+        set_meta(con, "site_allow_registration", "1" if data.allow_registration else "0")
+    if data.leaderboards is not None:
+        set_meta(con, "site_leaderboards", "1" if data.leaderboards else "0")
+    if data.default_lang in ("id", "en"):
+        set_meta(con, "site_default_lang", data.default_lang)
+    return site_settings(con)
+
+
+# ------------------------------------------------------------------ themes
+class ThemeIn(BaseModel):
+    name: str | None = None
+    light: dict | None = None
+    dark: dict | None = None
+    font: str | None = None
+    radius: str | None = None
+
+
+def _clean_tokens(tokens: dict | None) -> dict:
+    out = {}
+    for k, v in (tokens or {}).items():
+        if k in THEME_KEYS and isinstance(v, str) and HEX.match(v.strip()):
+            v = v.strip().lower()
+            if len(v) == 4:
+                v = "#" + "".join(ch * 2 for ch in v[1:])
+            out[k] = v
+    return out
+
+
+def _theme_row(r) -> dict:
+    d = dict(r)
+    d["light"] = json.loads(r["light"] or "{}")
+    d["dark"] = json.loads(r["dark"] or "{}")
+    return d
+
+
+@router.get("/themes")
+def list_themes(user=Depends(get_current_user), con=Depends(get_db)):
+    return [_theme_row(r) for r in con.execute("SELECT * FROM themes ORDER BY name COLLATE NOCASE, id")]
+
+
+@router.post("/admin/themes")
+def create_theme(data: ThemeIn, admin=Depends(require_admin), con=Depends(get_db)):
+    name = (data.name or "").strip()
+    if not name:
+        raise HTTPException(400, "name_required")
+    tid = con.execute(
+        "INSERT INTO themes(name, light, dark, font, radius, created_by, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)",
+        (name[:40], json.dumps(_clean_tokens(data.light)), json.dumps(_clean_tokens(data.dark)),
+         data.font if data.font in FONTS else "jakarta", data.radius if data.radius in RADII else "default",
+         admin["id"], now(), now()),
+    ).lastrowid
+    return {"id": tid}
+
+
+@router.patch("/admin/themes/{theme_id}")
+def update_theme(theme_id: int, data: ThemeIn, admin=Depends(require_admin), con=Depends(get_db)):
+    if not con.execute("SELECT 1 FROM themes WHERE id=?", (theme_id,)).fetchone():
+        raise HTTPException(404, "not_found")
+    if data.name is not None and data.name.strip():
+        con.execute("UPDATE themes SET name=? WHERE id=?", (data.name.strip()[:40], theme_id))
+    if data.light is not None:
+        con.execute("UPDATE themes SET light=? WHERE id=?", (json.dumps(_clean_tokens(data.light)), theme_id))
+    if data.dark is not None:
+        con.execute("UPDATE themes SET dark=? WHERE id=?", (json.dumps(_clean_tokens(data.dark)), theme_id))
+    if data.font in FONTS:
+        con.execute("UPDATE themes SET font=? WHERE id=?", (data.font, theme_id))
+    if data.radius in RADII:
+        con.execute("UPDATE themes SET radius=? WHERE id=?", (data.radius, theme_id))
+    con.execute("UPDATE themes SET updated_at=? WHERE id=?", (now(), theme_id))
+    return {"ok": True}
+
+
+@router.delete("/admin/themes/{theme_id}")
+def delete_theme(theme_id: int, admin=Depends(require_admin), con=Depends(get_db)):
+    con.execute("DELETE FROM themes WHERE id=?", (theme_id,))
+    return {"ok": True}
