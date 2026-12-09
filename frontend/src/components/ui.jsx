@@ -32,20 +32,27 @@ export function ErrorBox({ error, onRetry }) {
 
 export function Modal({ open, onClose, title, children, wide, footer }) {
   const ref = useRef(null)
+  // Parents pass a new onClose function on every render (i.e. every keystroke in a form).
+  // Keep it in a ref so the effect below only runs when the modal opens/closes —
+  // otherwise it would re-focus the dialog and pull focus out of the text box.
+  const closeRef = useRef(onClose)
+  closeRef.current = onClose
   useEffect(() => {
     if (!open) return
-    const onKey = (e) => e.key === 'Escape' && onClose?.()
+    const onKey = (e) => e.key === 'Escape' && closeRef.current?.()
     document.addEventListener('keydown', onKey)
     document.body.classList.add('no-scroll')
-    ref.current?.focus()
+    const el = ref.current
+    // Focus the dialog only if nothing inside it (e.g. an autoFocus field) already has focus.
+    if (el && !el.contains(document.activeElement)) el.focus({ preventScroll: true })
     return () => {
       document.removeEventListener('keydown', onKey)
       document.body.classList.remove('no-scroll')
     }
-  }, [open, onClose])
+  }, [open])
   if (!open) return null
   return (
-    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose?.()}>
+    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && closeRef.current?.()}>
       <div className={`modal ${wide ? 'modal-wide' : ''}`} role="dialog" aria-modal="true" aria-label={title} tabIndex={-1} ref={ref}>
         <div className="modal-head">
           <h2>{title}</h2>

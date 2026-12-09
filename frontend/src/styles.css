@@ -3698,3 +3698,19 @@ button.chip {
   color: var(--trace);
   background: var(--trace-soft);
 }
+
+/* auth tabs */
+.auth-tabs {
+  align-self: stretch;
+  display: flex;
+}
+.auth-tabs button {
+  flex: 1;
+  justify-content: center;
+}
+.auth-note {
+  text-align: center;
+}
+.comet-logo {
+  flex: none;
+}

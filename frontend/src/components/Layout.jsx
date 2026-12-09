@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useId, useState } from 'react'
 import { Link, NavLink, Outlet, useLocation } from 'react-router-dom'
 import { api } from '../api'
 import { useAuth, useT } from '../context'
@@ -17,15 +17,38 @@ function useDueCount() {
   return due
 }
 
+export function CometLogo({ size = 28 }) {
+  const uid = useId().replace(/[^a-zA-Z0-9_-]/g, '')
+  return (
+    <svg viewBox="0 0 64 64" width={size} height={size} aria-hidden="true" className="comet-logo">
+      <defs>
+        <linearGradient id={`tail${uid}`} gradientUnits="userSpaceOnUse" x1="41" y1="23" x2="9" y2="55">
+          <stop offset="0" stopColor="#fff" stopOpacity=".95" />
+          <stop offset="1" stopColor="#fff" stopOpacity="0" />
+        </linearGradient>
+        <linearGradient id={`streak${uid}`} gradientUnits="userSpaceOnUse" x1="44" y1="34" x2="22" y2="56">
+          <stop offset="0" stopColor="#fff" stopOpacity=".7" />
+          <stop offset="1" stopColor="#fff" stopOpacity="0" />
+        </linearGradient>
+      </defs>
+      <rect width="64" height="64" rx="15" fill="var(--brand)" />
+      <path d="M48.8 30.8 L33.2 15.2 L9 55 Z" fill={`url(#tail${uid})`} />
+      <path d="M46 36 L24 56" stroke={`url(#streak${uid})`} strokeWidth="2.6" strokeLinecap="round" />
+      <path d="M30 18 L12 34" stroke={`url(#streak${uid})`} strokeWidth="2" strokeLinecap="round" opacity=".7" />
+      <circle cx="41" cy="23" r="11" fill="#fff" />
+      <path d="M41 17.5v11M35.5 23h11" stroke="var(--brand)" strokeWidth="3.6" strokeLinecap="round" />
+      <circle cx="53" cy="49" r="1.6" fill="#fff" opacity=".55" />
+      <circle cx="18" cy="11" r="1.3" fill="#fff" opacity=".5" />
+    </svg>
+  )
+}
+
 export function Brand() {
   const { site } = useAuth() || {}
   return (
     <span className="brand">
-      <svg viewBox="0 0 64 64" width="28" height="28" aria-hidden="true">
-        <rect width="64" height="64" rx="14" fill="var(--brand)" />
-        <path d="M8 36h11l4-9 6 20 6-30 5 19h16" fill="none" stroke="#fff" strokeWidth="4.5" strokeLinecap="round" strokeLinejoin="round" />
-      </svg>
-      <span className="brand-name">{site?.site_name || 'MedStudy'}</span>
+      <CometLogo />
+      <span className="brand-name">{site?.site_name || 'CoMed'}</span>
     </span>
   )
 }
@@ -82,7 +105,7 @@ export default function Layout() {
       </aside>
 
       <header className="topbar">
-        <Link to="/" aria-label="MedStudy">
+        <Link to="/" aria-label="CoMed">
           <Brand />
         </Link>
         <div className="topbar-actions">

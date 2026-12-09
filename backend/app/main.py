@@ -1,4 +1,4 @@
-"""MedStudy: FastAPI application entry point."""
+"""CoMed: FastAPI application entry point."""
 import os
 from contextlib import asynccontextmanager
 
@@ -18,7 +18,7 @@ async def lifespan(_app):
     yield
 
 
-app = FastAPI(title="MedStudy", version="1.0.0", docs_url="/api/docs", openapi_url="/api/openapi.json", lifespan=lifespan)
+app = FastAPI(title="CoMed", version="1.0.0", docs_url="/api/docs", openapi_url="/api/openapi.json", lifespan=lifespan)
 
 
 app.include_router(auth_routes.router)

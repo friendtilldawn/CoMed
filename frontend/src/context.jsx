@@ -7,12 +7,12 @@ import { applyTheme, buildThemeCss } from './theme'
 const AuthCtx = createContext(null)
 
 export function AuthProvider({ children }) {
-  const [state, setState] = useState({ loading: true, needsSetup: false, user: null, site: { site_name: 'MedStudy' } })
+  const [state, setState] = useState({ loading: true, needsSetup: false, user: null, site: { site_name: 'CoMed' } })
 
   const refresh = useCallback(async () => {
     try {
       const s = await api.get('/api/auth/status')
-      setState({ loading: false, needsSetup: s.needs_setup, user: s.user, site: s.site || { site_name: 'MedStudy' } })
+      setState({ loading: false, needsSetup: s.needs_setup, user: s.user, site: s.site || { site_name: 'CoMed' } })
       if (s.site?.site_name) document.title = s.site.site_name
     } catch {
       setState((x) => ({ ...x, loading: false, needsSetup: false, user: null }))

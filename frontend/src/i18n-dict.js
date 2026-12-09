@@ -6,7 +6,7 @@ const en = {
   language: 'Language', language_hint: 'Changes the menus and buttons. Notes and cards stay as written.',
 
   // auth
-  setup_title: 'Set up MedStudy', setup_sub: 'Create the admin account for this server. You can add friends later.',
+  setup_title: 'Set up CoMed', setup_sub: 'Create the admin account for this server. You can add friends later.',
   login_title: 'Sign in', login_sub: 'Welcome back — your due cards are waiting.',
   display_name: 'Display name', username: 'Username', password: 'Password', password_hint: 'At least 6 characters',
   seed_outline: 'Add a topic outline for every system (clinical rotation topics)',
@@ -213,12 +213,16 @@ const en = {
   theme_line: 'Borders', theme_brand: 'Brand', theme_amber: 'Due / warning', theme_trace: 'Red flag / ECG', theme_good: 'Success',
   themes_admin_hint: 'Themes you add here appear for every user under Settings → Appearance.', no_themes: 'No custom themes yet',
   site_name: 'Server name', site_name_hint: 'Shown in the menu and browser tab', allow_registration: 'Allow sign-ups',
-  allow_registration_hint: 'Anyone who can reach this server can create an account. New accounts join auto-join courses.',
+  allow_registration_hint: 'Shows “Create account” on the sign-in page. New accounts are regular users and join auto-join courses.',
   enable_leaderboards: 'Leaderboards', enable_leaderboards_hint: 'Opt-in course leaderboards for everyone',
   default_language: 'Default language for new accounts',
   course_title_import_hint: 'Leave empty to use the deck name', no_editable_courses: 'You don’t have a course you can edit yet — import as a new course instead.',
   err_course_required: 'Choose a course.', err_registration_closed: 'Sign-ups are closed on this server.',
   err_owner_cannot_leave: 'You own this course — delete it instead of leaving.', err_invalid_visibility: 'Unknown visibility.',
+  confirm_password: 'Confirm password', display_name_ph: 'Shown on leaderboards',
+  register_role_note: 'New accounts start as regular users. An admin can give extra permissions later.',
+  ask_admin_for_account: 'Need an account? Ask the admin of this server.',
+  err_password_mismatch: 'The two passwords don’t match.',
 }
 
 const id = {
@@ -226,7 +230,7 @@ const id = {
   nav_stats: 'Statistik', nav_import: 'Impor', nav_settings: 'Pengaturan', nav_me: 'Saya',
   language: 'Bahasa', language_hint: 'Mengubah menu dan tombol. Catatan dan kartu tetap seperti yang ditulis.',
 
-  setup_title: 'Siapkan MedStudy', setup_sub: 'Buat akun admin untuk server ini. Teman bisa ditambahkan nanti.',
+  setup_title: 'Siapkan CoMed', setup_sub: 'Buat akun admin untuk server ini. Teman bisa ditambahkan nanti.',
   login_title: 'Masuk', login_sub: 'Selamat datang kembali — kartu jatuh tempo sudah menunggu.',
   display_name: 'Nama tampilan', username: 'Nama pengguna', password: 'Kata sandi', password_hint: 'Minimal 6 karakter',
   seed_outline: 'Isi daftar topik untuk setiap sistem (topik stase klinik)',
@@ -421,12 +425,16 @@ const id = {
   theme_line: 'Garis tepi', theme_brand: 'Warna utama', theme_amber: 'Jatuh tempo / peringatan', theme_trace: 'Red flag / EKG', theme_good: 'Berhasil',
   themes_admin_hint: 'Tema yang ditambahkan di sini muncul untuk semua pengguna di Pengaturan → Tampilan.', no_themes: 'Belum ada tema khusus',
   site_name: 'Nama server', site_name_hint: 'Tampil di menu dan tab browser', allow_registration: 'Izinkan pendaftaran',
-  allow_registration_hint: 'Siapa pun yang bisa mengakses server ini dapat membuat akun. Akun baru otomatis ikut kursus “otomatis ikut”.',
+  allow_registration_hint: 'Menampilkan “Buat akun” di halaman masuk. Akun baru adalah pengguna biasa dan otomatis ikut kursus “otomatis ikut”.',
   enable_leaderboards: 'Papan peringkat', enable_leaderboards_hint: 'Papan peringkat kursus (atas persetujuan tiap pengguna)',
   default_language: 'Bahasa bawaan untuk akun baru',
   course_title_import_hint: 'Kosongkan untuk memakai nama dek', no_editable_courses: 'Kamu belum punya kursus yang bisa diubah — impor sebagai kursus baru saja.',
   err_course_required: 'Pilih kursus.', err_registration_closed: 'Pendaftaran ditutup di server ini.',
   err_owner_cannot_leave: 'Kamu pemilik kursus ini — hapus kursusnya, bukan keluar.', err_invalid_visibility: 'Visibilitas tidak dikenal.',
+  confirm_password: 'Ulangi kata sandi', display_name_ph: 'Ditampilkan di papan peringkat',
+  register_role_note: 'Akun baru dimulai sebagai pengguna biasa. Admin dapat menambah izin nanti.',
+  ask_admin_for_account: 'Butuh akun? Hubungi admin server ini.',
+  err_password_mismatch: 'Kedua kata sandi tidak sama.',
 }
 
 export const DICT = { en, id }

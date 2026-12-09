@@ -15,7 +15,8 @@ from ..common import (
 from ..db import TMP_DIR, connect, get_db, get_meta, now, rows_to_list
 from ..seed import seed_content
 
-SITE_DEFAULTS = {"site_name": "MedStudy", "allow_registration": "0", "leaderboards": "1", "default_lang": "id"}
+# Sign-ups are open by default; new accounts are always regular users (admins promote them in Admin → Users).
+SITE_DEFAULTS = {"site_name": "CoMed", "allow_registration": "1", "leaderboards": "1", "default_lang": "id"}
 
 
 def site_settings(con) -> dict:
@@ -57,7 +58,7 @@ class LoginIn(BaseModel):
 
 
 @router.get("/auth/status")
-def auth_status(request: Request, con=Depends(get_db)):
+def auth_status(request: Request, con=Depends(get_db, scope="function")):
     count = con.execute("SELECT COUNT(*) FROM users").fetchone()[0]
     user = None
     if count:
@@ -69,7 +70,7 @@ def auth_status(request: Request, con=Depends(get_db)):
 
 
 @router.post("/auth/setup")
-def setup(data: SetupIn, request: Request, response: Response, con=Depends(get_db)):
+def setup(data: SetupIn, request: Request, response: Response, con=Depends(get_db, scope="function")):
     if con.execute("SELECT COUNT(*) FROM users").fetchone()[0]:
         raise HTTPException(400, "already_setup")
     if len(data.username.strip()) < 2 or len(data.password) < 6:
@@ -96,7 +97,7 @@ class RegisterIn(BaseModel):
 
 
 @router.post("/auth/register")
-def register(data: RegisterIn, request: Request, response: Response, con=Depends(get_db)):
+def register(data: RegisterIn, request: Request, response: Response, con=Depends(get_db, scope="function")):
     if not site_settings(con)["allow_registration"]:
         raise HTTPException(403, "registration_closed")
     if len(data.username.strip()) < 2 or len(data.password) < 6:
@@ -116,7 +117,7 @@ def register(data: RegisterIn, request: Request, response: Response, con=Depends
 
 
 @router.post("/auth/login")
-def login(data: LoginIn, request: Request, response: Response, con=Depends(get_db)):
+def login(data: LoginIn, request: Request, response: Response, con=Depends(get_db, scope="function")):
     user = con.execute("SELECT * FROM users WHERE username=?", (data.username.strip(),)).fetchone()
     if not user or not verify_password(data.password, user["password_hash"]):
         raise HTTPException(401, "wrong_credentials")
@@ -127,7 +128,7 @@ def login(data: LoginIn, request: Request, response: Response, con=Depends(get_d
 
 
 @router.post("/auth/logout")
-def logout(request: Request, response: Response, con=Depends(get_db)):
+def logout(request: Request, response: Response, con=Depends(get_db, scope="function")):
     token = request.cookies.get(SESSION_COOKIE)
     if token:
         con.execute("DELETE FROM sessions WHERE token=?", (token,))
@@ -147,7 +148,7 @@ def me(user=Depends(get_current_user)):
 
 
 @router.patch("/me")
-def update_me(data: MeIn, user=Depends(get_current_user), con=Depends(get_db)):
+def update_me(data: MeIn, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     if data.display_name is not None:
         con.execute("UPDATE users SET display_name=? WHERE id=?", (data.display_name.strip()[:60], user["id"]))
     if data.lang in ("id", "en"):
@@ -165,7 +166,7 @@ class PasswordIn(BaseModel):
 
 
 @router.post("/me/password")
-def change_password(data: PasswordIn, user=Depends(get_current_user), con=Depends(get_db)):
+def change_password(data: PasswordIn, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     if not verify_password(data.current, user["password_hash"]):
         raise HTTPException(400, "wrong_password")
     if len(data.new) < 6:
@@ -184,7 +185,7 @@ class UserIn(BaseModel):
 
 
 @router.get("/users")
-def list_users(admin=Depends(require_admin), con=Depends(get_db)):
+def list_users(admin=Depends(require_admin), con=Depends(get_db, scope="function")):
     rows = con.execute(
         "SELECT u.id, u.username, u.display_name, u.is_admin, u.can_edit, u.created_at, "
         "(SELECT MAX(reviewed_at) FROM review_log l WHERE l.user_id=u.id) AS last_active, "
@@ -196,7 +197,7 @@ def list_users(admin=Depends(require_admin), con=Depends(get_db)):
 
 
 @router.post("/users")
-def create_user(data: UserIn, admin=Depends(require_admin), con=Depends(get_db)):
+def create_user(data: UserIn, admin=Depends(require_admin), con=Depends(get_db, scope="function")):
     if not data.username or len(data.username.strip()) < 2 or not data.password or len(data.password) < 6:
         raise HTTPException(400, "invalid_credentials_format")
     if con.execute("SELECT 1 FROM users WHERE username=?", (data.username.strip(),)).fetchone():
@@ -214,7 +215,7 @@ def create_user(data: UserIn, admin=Depends(require_admin), con=Depends(get_db))
 
 
 @router.patch("/users/{user_id}")
-def update_user(user_id: int, data: UserIn, admin=Depends(require_admin), con=Depends(get_db)):
+def update_user(user_id: int, data: UserIn, admin=Depends(require_admin), con=Depends(get_db, scope="function")):
     if not con.execute("SELECT 1 FROM users WHERE id=?", (user_id,)).fetchone():
         raise HTTPException(404, "not_found")
     if data.password:
@@ -232,7 +233,7 @@ def update_user(user_id: int, data: UserIn, admin=Depends(require_admin), con=De
 
 
 @router.delete("/users/{user_id}")
-def delete_user(user_id: int, admin=Depends(require_admin), con=Depends(get_db)):
+def delete_user(user_id: int, admin=Depends(require_admin), con=Depends(get_db, scope="function")):
     if user_id == admin["id"]:
         raise HTTPException(400, "cannot_delete_self")
     # Shared courses survive (handed to the admin); private ones go with the account.
@@ -257,12 +258,12 @@ def backup(admin=Depends(require_admin)):
     finally:
         dst.close()
         src.close()
-    name = f"medstudy-backup-{date.today().isoformat()}.db"
+    name = f"comed-backup-{date.today().isoformat()}.db"
     return FileResponse(path, filename=name, media_type="application/octet-stream",
                         background=BackgroundTask(lambda: os.path.exists(path) and os.remove(path)))
 
 
 @router.post("/admin/reindex")
-def reindex(admin=Depends(require_admin), con=Depends(get_db)):
+def reindex(admin=Depends(require_admin), con=Depends(get_db, scope="function")):
     rebuild_search_index(con)
     return {"ok": True}

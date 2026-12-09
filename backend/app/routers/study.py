@@ -86,7 +86,7 @@ def _active_rotation(con, user_id):
 # ================================================================= learn ("study from zero")
 @router.get("/study/learn")
 def learn_queue(topic_id: int | None = None, system_id: int | None = None, course_id: int | None = None,
-                size: int | None = None, override: bool = False, user=Depends(get_current_user), con=Depends(get_db)):
+                size: int | None = None, override: bool = False, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     settings = user_settings(user)
     size = max(1, min(50, size or int(settings["batch_size"])))
     physio_last = bool(settings.get("physiology_last", True))
@@ -163,7 +163,7 @@ def learn_queue(topic_id: int | None = None, system_id: int | None = None, cours
 # ================================================================= review (spaced repetition)
 @router.get("/study/review")
 def review_queue(topic_id: int | None = None, system_id: int | None = None, course_id: int | None = None,
-                 limit: int = 200, user=Depends(get_current_user), con=Depends(get_db)):
+                 limit: int = 200, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     settings = user_settings(user)
     where, args = "1=1", []
     if topic_id:
@@ -208,7 +208,7 @@ class ReviewIn(BaseModel):
 
 
 @router.post("/study/answer")
-def answer(data: ReviewIn, user=Depends(get_current_user), con=Depends(get_db)):
+def answer(data: ReviewIn, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     if data.rating not in (1, 2, 3, 4):
         raise HTTPException(400, "invalid_rating")
     card = con.execute("SELECT * FROM cards WHERE id=?", (data.card_id,)).fetchone()
@@ -249,7 +249,7 @@ def answer(data: ReviewIn, user=Depends(get_current_user), con=Depends(get_db)):
 
 
 @router.post("/study/undo")
-def undo(user=Depends(get_current_user), con=Depends(get_db)):
+def undo(user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     log = con.execute(
         "SELECT * FROM review_log WHERE user_id=? AND mode IN ('learn','review') AND reviewed_at > ? ORDER BY id DESC LIMIT 1",
         (user["id"], now() - 3600),
@@ -279,7 +279,7 @@ def undo(user=Depends(get_current_user), con=Depends(get_db)):
 @router.get("/study/drill")
 def drill(topic_id: int | None = None, system_id: int | None = None, course_id: int | None = None,
           categories: str = "", source: str = "learned",
-          limit: int = 20, user=Depends(get_current_user), con=Depends(get_db)):
+          limit: int = 20, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     where, args = ["COALESCE(p.suspended,0)=0", "s.course_id IN (SELECT course_id FROM course_members WHERE user_id=?)"], [user["id"], user["id"]]
     if topic_id:
         view_topic(con, user, topic_id)
@@ -326,7 +326,7 @@ class DrillLogIn(BaseModel):
 
 
 @router.post("/study/drill-log")
-def drill_log(data: DrillLogIn, user=Depends(get_current_user), con=Depends(get_db)):
+def drill_log(data: DrillLogIn, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     con.execute(
         "INSERT INTO review_log(user_id, card_id, rating, mode, reviewed_at, elapsed_ms) VALUES (?,?,?,?,?,?)",
         (user["id"], data.card_id, 3 if data.correct else 1, "drill", now(), data.elapsed_ms),
@@ -335,7 +335,7 @@ def drill_log(data: DrillLogIn, user=Depends(get_current_user), con=Depends(get_
 
 
 @router.get("/study/counts")
-def counts(user=Depends(get_current_user), con=Depends(get_db)):
+def counts(user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     due = con.execute(
         "SELECT COUNT(*) FROM card_progress WHERE user_id=? AND state IN ('learning','review','relearning') AND suspended=0 AND due<=? AND " + JOINED_CARDS + "",
         (user["id"], now()),
@@ -404,7 +404,7 @@ def _rotation_view(con, user, rot, settings):
 
 
 @router.get("/dashboard")
-def dashboard(user=Depends(get_current_user), con=Depends(get_db)):
+def dashboard(user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     settings = user_settings(user)
     uid = user["id"]
     t_now = now()
@@ -474,7 +474,7 @@ def dashboard(user=Depends(get_current_user), con=Depends(get_db)):
 
 # ================================================================= stats
 @router.get("/stats")
-def stats(user=Depends(get_current_user), con=Depends(get_db)):
+def stats(user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     settings = user_settings(user)
     uid = user["id"]
     t_now = now()
@@ -550,14 +550,14 @@ def _valid_date(s):
 
 
 @router.get("/rotations")
-def list_rotations(user=Depends(get_current_user), con=Depends(get_db)):
+def list_rotations(user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     settings = user_settings(user)
     return [_rotation_view(con, user, r, settings) for r in
             con.execute("SELECT * FROM rotations WHERE user_id=? ORDER BY active DESC, start_date DESC, id DESC", (user["id"],))]
 
 
 @router.post("/rotations")
-def create_rotation(data: RotationIn, user=Depends(get_current_user), con=Depends(get_db)):
+def create_rotation(data: RotationIn, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     if not (data.name or "").strip():
         raise HTTPException(400, "name_required")
     if data.system_id:
@@ -573,7 +573,7 @@ def create_rotation(data: RotationIn, user=Depends(get_current_user), con=Depend
 
 
 @router.patch("/rotations/{rid}")
-def update_rotation(rid: int, data: RotationIn, user=Depends(get_current_user), con=Depends(get_db)):
+def update_rotation(rid: int, data: RotationIn, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     if not con.execute("SELECT 1 FROM rotations WHERE id=? AND user_id=?", (rid, user["id"])).fetchone():
         raise HTTPException(404, "not_found")
     fs = data.model_fields_set
@@ -594,6 +594,6 @@ def update_rotation(rid: int, data: RotationIn, user=Depends(get_current_user), 
 
 
 @router.delete("/rotations/{rid}")
-def delete_rotation(rid: int, user=Depends(get_current_user), con=Depends(get_db)):
+def delete_rotation(rid: int, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     con.execute("DELETE FROM rotations WHERE id=? AND user_id=?", (rid, user["id"]))
     return {"ok": True}

@@ -6,12 +6,13 @@ import time
 from contextlib import contextmanager
 
 DATA_DIR = os.environ.get("DATA_DIR", "/data")
-DB_PATH = os.path.join(DATA_DIR, "medstudy.db")
+DB_PATH = os.path.join(DATA_DIR, "comed.db")
+LEGACY_DB_PATH = os.path.join(DATA_DIR, "medstudy.db")  # name used before the CoMed rename
 MEDIA_DIR = os.path.join(DATA_DIR, "media")
 FILES_DIR = os.path.join(DATA_DIR, "files")
 TMP_DIR = os.path.join(DATA_DIR, "tmp")
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
@@ -237,7 +238,11 @@ def connect() -> sqlite3.Connection:
 
 
 def get_db():
-    """FastAPI dependency: one connection per request, committed at the end."""
+    """FastAPI dependency: one connection per request, committed at the end.
+
+    Always use it as Depends(get_db, scope="function") so the commit happens *before* the
+    response is sent — otherwise a fast follow-up request (e.g. right after login) can run
+    before the data is saved."""
     con = connect()
     try:
         yield con
@@ -265,6 +270,10 @@ def db_session():
 def init_db():
     for d in (DATA_DIR, MEDIA_DIR, FILES_DIR, TMP_DIR):
         os.makedirs(d, exist_ok=True)
+    if not os.path.exists(DB_PATH) and os.path.exists(LEGACY_DB_PATH):
+        for suffix in ("", "-wal", "-shm"):
+            if os.path.exists(LEGACY_DB_PATH + suffix):
+                os.rename(LEGACY_DB_PATH + suffix, DB_PATH + suffix)
     con = connect()
     try:
         con.execute("PRAGMA journal_mode = WAL")
@@ -276,6 +285,8 @@ def init_db():
         version = int(row["value"]) if row else SCHEMA_VERSION
         if version < 2:
             _migrate_v2(con)
+        if version < 3 and get_meta(con, "site_site_name") == "MedStudy":
+            set_meta(con, "site_site_name", "CoMed")  # app renamed
         set_meta(con, "schema_version", SCHEMA_VERSION)
         con.commit()
     finally:

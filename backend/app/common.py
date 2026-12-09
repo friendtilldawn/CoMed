@@ -172,7 +172,7 @@ def create_session(con, user_id: int) -> str:
     return token
 
 
-def get_current_user(request: Request, con=Depends(get_db)):
+def get_current_user(request: Request, con=Depends(get_db, scope="function")):
     token = request.cookies.get(SESSION_COOKIE)
     if not token:
         raise HTTPException(401, "not_authenticated")

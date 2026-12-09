@@ -29,7 +29,7 @@ def _dir_size(path) -> int:
 
 
 @router.get("/admin/overview")
-def overview(admin=Depends(require_admin), con=Depends(get_db)):
+def overview(admin=Depends(require_admin), con=Depends(get_db, scope="function")):
     t = now()
     one = lambda q, *a: con.execute(q, a).fetchone()[0]  # noqa: E731
     vis = {r[0]: r[1] for r in con.execute("SELECT visibility, COUNT(*) FROM courses GROUP BY visibility")}
@@ -50,7 +50,7 @@ def overview(admin=Depends(require_admin), con=Depends(get_db)):
 
 
 @router.get("/admin/courses")
-def all_courses(admin=Depends(require_admin), con=Depends(get_db)):
+def all_courses(admin=Depends(require_admin), con=Depends(get_db, scope="function")):
     return rows_to_list(con.execute(
         """SELECT c.*, u.display_name AS owner_name, u.username AS owner_username,
              (SELECT COUNT(*) FROM systems s WHERE s.course_id=c.id) AS systems_count,
@@ -69,16 +69,16 @@ class SiteIn(BaseModel):
 
 
 @router.get("/admin/site")
-def get_site(admin=Depends(require_admin), con=Depends(get_db)):
+def get_site(admin=Depends(require_admin), con=Depends(get_db, scope="function")):
     from .auth_routes import site_settings
     return site_settings(con)
 
 
 @router.patch("/admin/site")
-def update_site(data: SiteIn, admin=Depends(require_admin), con=Depends(get_db)):
+def update_site(data: SiteIn, admin=Depends(require_admin), con=Depends(get_db, scope="function")):
     from .auth_routes import site_settings
     if data.site_name is not None:
-        name = data.site_name.strip()[:40] or "MedStudy"
+        name = data.site_name.strip()[:40] or "CoMed"
         set_meta(con, "site_site_name", name)
     if data.allow_registration is not None:
         set_meta(con, "site_allow_registration", "1" if data.allow_registration else "0")
@@ -117,12 +117,12 @@ def _theme_row(r) -> dict:
 
 
 @router.get("/themes")
-def list_themes(user=Depends(get_current_user), con=Depends(get_db)):
+def list_themes(user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     return [_theme_row(r) for r in con.execute("SELECT * FROM themes ORDER BY name COLLATE NOCASE, id")]
 
 
 @router.post("/admin/themes")
-def create_theme(data: ThemeIn, admin=Depends(require_admin), con=Depends(get_db)):
+def create_theme(data: ThemeIn, admin=Depends(require_admin), con=Depends(get_db, scope="function")):
     name = (data.name or "").strip()
     if not name:
         raise HTTPException(400, "name_required")
@@ -136,7 +136,7 @@ def create_theme(data: ThemeIn, admin=Depends(require_admin), con=Depends(get_db
 
 
 @router.patch("/admin/themes/{theme_id}")
-def update_theme(theme_id: int, data: ThemeIn, admin=Depends(require_admin), con=Depends(get_db)):
+def update_theme(theme_id: int, data: ThemeIn, admin=Depends(require_admin), con=Depends(get_db, scope="function")):
     if not con.execute("SELECT 1 FROM themes WHERE id=?", (theme_id,)).fetchone():
         raise HTTPException(404, "not_found")
     if data.name is not None and data.name.strip():
@@ -154,6 +154,6 @@ def update_theme(theme_id: int, data: ThemeIn, admin=Depends(require_admin), con
 
 
 @router.delete("/admin/themes/{theme_id}")
-def delete_theme(theme_id: int, admin=Depends(require_admin), con=Depends(get_db)):
+def delete_theme(theme_id: int, admin=Depends(require_admin), con=Depends(get_db, scope="function")):
     con.execute("DELETE FROM themes WHERE id=?", (theme_id,))
     return {"ok": True}

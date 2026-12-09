@@ -27,7 +27,7 @@ def import_anki(
     skip_root: bool = Form(False),
     include_suspended: bool = Form(False),
     user=Depends(get_current_user),
-    con=Depends(get_db),
+    con=Depends(get_db, scope="function"),
 ):
     if mode not in ("topic", "system", "auto", "course"):
         raise HTTPException(400, "invalid_mode")

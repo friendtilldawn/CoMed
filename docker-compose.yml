@@ -1,9 +1,9 @@
 services:
-  medstudy:
+  comed:
     build: .
     # Or use a prebuilt image instead of building (see README):
-      image: ghcr.io/friendtilldawn/comed:latest
-    container_name: medstudy
+    # image: ghcr.io/YOUR_GITHUB_USERNAME/comed:latest
+    container_name: comed
     restart: unless-stopped
     ports:
       - "8484:8000"          # open http://<truenas-ip>:8484
@@ -12,4 +12,4 @@ services:
       PUID: "568"            # TrueNAS "apps" user
       PGID: "568"
     volumes:
-      - /mnt/tank/appData/medstudy/data:/data   # change "tank" to your pool name
+      - /mnt/tank/apps/comed:/data   # change "tank" to your pool name

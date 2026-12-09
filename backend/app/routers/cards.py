@@ -94,7 +94,7 @@ class CardIn(BaseModel):
 
 @router.get("/topics/{topic_id}/cards")
 def list_cards(topic_id: int, category: str | None = None, q: str | None = None,
-               user=Depends(get_current_user), con=Depends(get_db)):
+               user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     _topic(con, topic_id)
     view_topic(con, user, topic_id)
     sql = ("SELECT c.*, COALESCE(p.state,'new') AS state, p.due, p.stability, p.lapses, p.reps, "
@@ -113,13 +113,13 @@ def list_cards(topic_id: int, category: str | None = None, q: str | None = None,
 
 
 @router.get("/cards/{card_id}")
-def get_card(card_id: int, user=Depends(get_current_user), con=Depends(get_db)):
+def get_card(card_id: int, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     require_view(con, user, course_of_card(con, card_id))
     return dict(_card(con, card_id))
 
 
 @router.post("/cards")
-def create_card(data: CardIn, user=Depends(get_current_user), con=Depends(get_db)):
+def create_card(data: CardIn, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     if not data.topic_id:
         raise HTTPException(400, "topic_required")
     _topic(con, data.topic_id)
@@ -136,7 +136,7 @@ def create_card(data: CardIn, user=Depends(get_current_user), con=Depends(get_db
 
 
 @router.patch("/cards/{card_id}")
-def update_card(card_id: int, data: CardIn, user=Depends(get_current_user), con=Depends(get_db)):
+def update_card(card_id: int, data: CardIn, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     c = _card(con, card_id)
     require_edit(con, user, course_of_card(con, card_id))
     category = normalize_category(data.category, c["category"]) if data.category is not None else c["category"]
@@ -164,7 +164,7 @@ def update_card(card_id: int, data: CardIn, user=Depends(get_current_user), con=
 
 
 @router.delete("/cards/{card_id}")
-def delete_card(card_id: int, user=Depends(get_current_user), con=Depends(get_db)):
+def delete_card(card_id: int, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     c = _card(con, card_id)
     require_edit(con, user, course_of_card(con, card_id))
     ids = [card_id]
@@ -185,7 +185,7 @@ def _ensure_progress(con, user_id, card_id):
 
 
 @router.post("/cards/{card_id}/flag")
-def flag_card(card_id: int, data: FlagIn, user=Depends(get_current_user), con=Depends(get_db)):
+def flag_card(card_id: int, data: FlagIn, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     require_view(con, user, course_of_card(con, card_id))
     _ensure_progress(con, user["id"], card_id)
     con.execute("UPDATE card_progress SET flagged=? WHERE user_id=? AND card_id=?", (int(data.value), user["id"], card_id))
@@ -193,7 +193,7 @@ def flag_card(card_id: int, data: FlagIn, user=Depends(get_current_user), con=De
 
 
 @router.post("/cards/{card_id}/suspend")
-def suspend_card(card_id: int, data: FlagIn, user=Depends(get_current_user), con=Depends(get_db)):
+def suspend_card(card_id: int, data: FlagIn, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     require_view(con, user, course_of_card(con, card_id))
     _ensure_progress(con, user["id"], card_id)
     con.execute("UPDATE card_progress SET suspended=? WHERE user_id=? AND card_id=?", (int(data.value), user["id"], card_id))
@@ -207,7 +207,7 @@ class BulkIn(BaseModel):
 
 
 @router.post("/cards/bulk")
-def bulk_action(data: BulkIn, user=Depends(get_current_user), con=Depends(get_db)):
+def bulk_action(data: BulkIn, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     editor_actions = {"category", "move", "delete"}
     n = 0
     for cid in data.ids:
@@ -283,7 +283,7 @@ def parse_bulk_text(text: str) -> list[list[str]]:
 
 
 @router.post("/topics/{topic_id}/cards/paste")
-def paste_cards(topic_id: int, data: PasteIn, user=Depends(get_current_user), con=Depends(get_db)):
+def paste_cards(topic_id: int, data: PasteIn, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     _topic(con, topic_id)
     edit_topic(con, user, topic_id)
     default_cat = normalize_category(data.default_category)

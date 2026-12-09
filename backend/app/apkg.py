@@ -70,13 +70,9 @@ CLOZE_INNER = re.compile(r"{{c(\d+)::((?:(?!{{c\d+::)(?!}}).)*?)(?:::((?:(?!{{c\
 SOUND_RE = re.compile(r"\[sound:([^\]]+)\]")
 SRC_RE = re.compile(r"""(<(?:img|audio|video|source)\b[^>]*?\bsrc\s*=\s*)(?:"([^"]*)"|'([^']*)'|([^\s>"']+))""", re.I)
 TAG_RE = re.compile(r"<[^>]+>")
-MEDIA_TAG_RE = re.compile(r"<(?:img|audio|video)\b", re.I)
 
 
 def _is_empty(value: str) -> bool:
-    # Like Anki: a field holding only an image/sound still counts as filled.
-    if MEDIA_TAG_RE.search(value or "") or SOUND_RE.search(value or ""):
-        return False
     return not TAG_RE.sub("", value or "").replace("&nbsp;", "").strip()
 
 
@@ -329,7 +325,7 @@ def read_collection(col_path: str):
         con.close()
 
 
-# ------------------------------------------------------------------ import into MedStudy
+# ------------------------------------------------------------------ import into CoMed
 def _find_or_create_system(con, course_id: int, name: str) -> int:
     row = con.execute("SELECT id FROM systems WHERE course_id=? AND (lower(name)=lower(?) OR lower(name_en)=lower(?))",
                       (course_id, name, name)).fetchone()

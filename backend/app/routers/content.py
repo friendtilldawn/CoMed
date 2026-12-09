@@ -61,7 +61,7 @@ def active_course_id(con, user):
 
 
 @router.get("/api/systems")
-def list_systems(course_id: int | None = None, all: bool = False, user=Depends(get_current_user), con=Depends(get_db)):
+def list_systems(course_id: int | None = None, all: bool = False, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     if all:
         systems = rows_to_list(con.execute(
             "SELECT s.*, c.title AS course_title FROM systems s JOIN courses c ON c.id=s.course_id "
@@ -93,7 +93,7 @@ def list_systems(course_id: int | None = None, all: bool = False, user=Depends(g
 
 
 @router.post("/api/systems")
-def create_system(data: SystemIn, user=Depends(get_current_user), con=Depends(get_db)):
+def create_system(data: SystemIn, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     if not (data.name or "").strip():
         raise HTTPException(400, "name_required")
     if not data.course_id:
@@ -108,7 +108,7 @@ def create_system(data: SystemIn, user=Depends(get_current_user), con=Depends(ge
 
 
 @router.get("/api/systems/{system_id}")
-def get_system(system_id: int, user=Depends(get_current_user), con=Depends(get_db)):
+def get_system(system_id: int, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     course = view_system(con, user, system_id)
     s = dict(_get(con, "systems", system_id))
     s["course"] = {"id": course["id"], "title": course["title"], "icon": course["icon"], "visibility": course["visibility"]}
@@ -133,7 +133,7 @@ def get_system(system_id: int, user=Depends(get_current_user), con=Depends(get_d
 
 
 @router.patch("/api/systems/{system_id}")
-def update_system(system_id: int, data: SystemIn, user=Depends(get_current_user), con=Depends(get_db)):
+def update_system(system_id: int, data: SystemIn, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     edit_system(con, user, system_id)
     for field in ("name", "name_en", "icon", "color", "description"):
         v = getattr(data, field)
@@ -143,7 +143,7 @@ def update_system(system_id: int, data: SystemIn, user=Depends(get_current_user)
 
 
 @router.delete("/api/systems/{system_id}")
-def delete_system(system_id: int, user=Depends(get_current_user), con=Depends(get_db)):
+def delete_system(system_id: int, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     edit_system(con, user, system_id)
     _purge_search_for(con, "system", system_id)
     con.execute("DELETE FROM systems WHERE id=?", (system_id,))
@@ -151,7 +151,7 @@ def delete_system(system_id: int, user=Depends(get_current_user), con=Depends(ge
 
 
 @router.post("/api/systems/reorder")
-def reorder_systems(data: ReorderIn, user=Depends(get_current_user), con=Depends(get_db)):
+def reorder_systems(data: ReorderIn, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     for sid in data.ids:
         edit_system(con, user, sid)
     for i, sid in enumerate(data.ids):
@@ -199,7 +199,7 @@ def _index_topic(con, topic_id):
 
 
 @router.post("/api/topics")
-def create_topic(data: TopicIn, user=Depends(get_current_user), con=Depends(get_db)):
+def create_topic(data: TopicIn, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     if not data.system_id or not (data.name or "").strip():
         raise HTTPException(400, "name_required")
     edit_system(con, user, data.system_id)
@@ -214,7 +214,7 @@ def create_topic(data: TopicIn, user=Depends(get_current_user), con=Depends(get_
 
 
 @router.get("/api/topics/{topic_id}")
-def get_topic(topic_id: int, user=Depends(get_current_user), con=Depends(get_db)):
+def get_topic(topic_id: int, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     course = view_topic(con, user, topic_id)
     t = _get(con, "topics", topic_id)
     system = row_to_dict(con.execute("SELECT id, name, name_en, icon, color FROM systems WHERE id=?", (t["system_id"],)).fetchone())
@@ -246,7 +246,7 @@ def get_topic(topic_id: int, user=Depends(get_current_user), con=Depends(get_db)
 
 
 @router.patch("/api/topics/{topic_id}")
-def update_topic(topic_id: int, data: TopicIn, user=Depends(get_current_user), con=Depends(get_db)):
+def update_topic(topic_id: int, data: TopicIn, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     edit_topic(con, user, topic_id)
     current = _get(con, "topics", topic_id)
     for field in ("name", "name_en", "unit", "description"):
@@ -264,7 +264,7 @@ def update_topic(topic_id: int, data: TopicIn, user=Depends(get_current_user), c
 
 
 @router.delete("/api/topics/{topic_id}")
-def delete_topic(topic_id: int, user=Depends(get_current_user), con=Depends(get_db)):
+def delete_topic(topic_id: int, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     edit_topic(con, user, topic_id)
     _purge_search_for(con, "topic", topic_id)
     con.execute("DELETE FROM topics WHERE id=?", (topic_id,))
@@ -272,7 +272,7 @@ def delete_topic(topic_id: int, user=Depends(get_current_user), con=Depends(get_
 
 
 @router.post("/api/topics/reorder")
-def reorder_topics(data: ReorderIn, user=Depends(get_current_user), con=Depends(get_db)):
+def reorder_topics(data: ReorderIn, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     for tid in data.ids:
         edit_topic(con, user, tid)
     for i, tid in enumerate(data.ids):
@@ -293,21 +293,21 @@ def _user_topic_set(con, user_id, topic_id, column, value):
 
 
 @router.post("/api/topics/{topic_id}/complete")
-def mark_complete(topic_id: int, data: FlagIn, user=Depends(get_current_user), con=Depends(get_db)):
+def mark_complete(topic_id: int, data: FlagIn, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     view_topic(con, user, topic_id)
     _user_topic_set(con, user["id"], topic_id, "completed_at", now() if data.value else None)
     return {"ok": True}
 
 
 @router.post("/api/topics/{topic_id}/unlock")
-def unlock_topic(topic_id: int, user=Depends(get_current_user), con=Depends(get_db)):
+def unlock_topic(topic_id: int, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     view_topic(con, user, topic_id)
     _user_topic_set(con, user["id"], topic_id, "unlocked", 1)
     return {"ok": True}
 
 
 @router.post("/api/topics/{topic_id}/notes-read")
-def notes_read(topic_id: int, data: FlagIn, user=Depends(get_current_user), con=Depends(get_db)):
+def notes_read(topic_id: int, data: FlagIn, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     view_topic(con, user, topic_id)
     _user_topic_set(con, user["id"], topic_id, "notes_read_at", now() if data.value else None)
     return {"ok": True}
@@ -336,7 +336,7 @@ def _note_context(con, note):
 
 
 @router.get("/api/notes/{note_id}")
-def get_note(note_id: int, user=Depends(get_current_user), con=Depends(get_db)):
+def get_note(note_id: int, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     course = require_view(con, user, course_of_row(con, "notes", note_id))
     d = _note_context(con, _get(con, "notes", note_id))
     d["can_edit"] = can_edit(user, course)
@@ -344,7 +344,7 @@ def get_note(note_id: int, user=Depends(get_current_user), con=Depends(get_db)):
 
 
 @router.post("/api/notes")
-def create_note(data: NoteIn, user=Depends(get_current_user), con=Depends(get_db)):
+def create_note(data: NoteIn, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     system_id = data.system_id
     if data.topic_id:
         system_id = _get(con, "topics", data.topic_id)["system_id"]
@@ -361,7 +361,7 @@ def create_note(data: NoteIn, user=Depends(get_current_user), con=Depends(get_db
 
 
 @router.patch("/api/notes/{note_id}")
-def update_note(note_id: int, data: NoteIn, user=Depends(get_current_user), con=Depends(get_db)):
+def update_note(note_id: int, data: NoteIn, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     require_edit(con, user, course_of_row(con, "notes", note_id))
     if data.title is not None:
         con.execute("UPDATE notes SET title=? WHERE id=?", (data.title.strip(), note_id))
@@ -376,7 +376,7 @@ def update_note(note_id: int, data: NoteIn, user=Depends(get_current_user), con=
 
 
 @router.delete("/api/notes/{note_id}")
-def delete_note(note_id: int, user=Depends(get_current_user), con=Depends(get_db)):
+def delete_note(note_id: int, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     require_edit(con, user, course_of_row(con, "notes", note_id))
     unindex_item(con, "note", note_id)
     con.execute("DELETE FROM notes WHERE id=?", (note_id,))
@@ -403,7 +403,7 @@ def _save_upload(upload: UploadFile, folder: str, allowed_ext: tuple) -> tuple[s
 
 
 @router.get("/api/resources")
-def list_resources(kind: str | None = None, user=Depends(get_current_user), con=Depends(get_db)):
+def list_resources(kind: str | None = None, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     q = ("SELECT r.*, s.name AS system_name, s.icon AS system_icon, t.name AS topic_name FROM resources r "
          "JOIN systems s ON s.id=r.system_id LEFT JOIN topics t ON t.id=r.topic_id "
          "WHERE s.course_id IN (SELECT course_id FROM course_members WHERE user_id=?)")
@@ -427,7 +427,7 @@ def create_resource(
     topic_id: str = Form(""),
     file: UploadFile | None = File(None),
     user=Depends(get_current_user),
-    con=Depends(get_db),
+    con=Depends(get_db, scope="function"),
 ):
     sid = int(system_id) if system_id else None
     tid = int(topic_id) if topic_id else None
@@ -460,7 +460,7 @@ class ResourceIn(BaseModel):
 
 
 @router.patch("/api/resources/{rid}")
-def update_resource(rid: int, data: ResourceIn, user=Depends(get_current_user), con=Depends(get_db)):
+def update_resource(rid: int, data: ResourceIn, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     require_edit(con, user, course_of_row(con, "resources", rid))
     for field in ("title", "organization", "url", "description"):
         v = getattr(data, field)
@@ -476,7 +476,7 @@ def update_resource(rid: int, data: ResourceIn, user=Depends(get_current_user), 
 
 
 @router.delete("/api/resources/{rid}")
-def delete_resource(rid: int, user=Depends(get_current_user), con=Depends(get_db)):
+def delete_resource(rid: int, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     require_edit(con, user, course_of_row(con, "resources", rid))
     r = _get(con, "resources", rid)
     shared = r["file_name"] and con.execute(
@@ -492,7 +492,7 @@ def delete_resource(rid: int, user=Depends(get_current_user), con=Depends(get_db
 
 
 @router.get("/api/files/{rid}")
-def get_file(rid: int, user=Depends(get_current_user), con=Depends(get_db)):
+def get_file(rid: int, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     require_view(con, user, course_of_row(con, "resources", rid))
     r = _get(con, "resources", rid)
     if not r["file_name"]:
@@ -557,7 +557,7 @@ class VideoIn(BaseModel):
 
 
 @router.get("/api/videos")
-def list_videos(user=Depends(get_current_user), con=Depends(get_db)):
+def list_videos(user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     return rows_to_list(con.execute(
         "SELECT v.*, s.name AS system_name, s.icon AS system_icon, t.name AS topic_name FROM videos v "
         "JOIN systems s ON s.id=v.system_id LEFT JOIN topics t ON t.id=v.topic_id "
@@ -566,7 +566,7 @@ def list_videos(user=Depends(get_current_user), con=Depends(get_db)):
 
 
 @router.post("/api/videos")
-def create_video(data: VideoIn, user=Depends(get_current_user), con=Depends(get_db)):
+def create_video(data: VideoIn, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     sid = data.system_id
     if data.topic_id:
         sid = _get(con, "topics", data.topic_id)["system_id"]
@@ -587,7 +587,7 @@ def create_video(data: VideoIn, user=Depends(get_current_user), con=Depends(get_
 
 
 @router.patch("/api/videos/{vid_id}")
-def update_video(vid_id: int, data: VideoIn, user=Depends(get_current_user), con=Depends(get_db)):
+def update_video(vid_id: int, data: VideoIn, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     require_edit(con, user, course_of_row(con, "videos", vid_id))
     for field in ("title", "channel", "description"):
         v = getattr(data, field)
@@ -605,7 +605,7 @@ def update_video(vid_id: int, data: VideoIn, user=Depends(get_current_user), con
 
 
 @router.delete("/api/videos/{vid_id}")
-def delete_video(vid_id: int, user=Depends(get_current_user), con=Depends(get_db)):
+def delete_video(vid_id: int, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     require_edit(con, user, course_of_row(con, "videos", vid_id))
     unindex_item(con, "video", vid_id)
     con.execute("DELETE FROM videos WHERE id=?", (vid_id,))
@@ -642,7 +642,7 @@ def get_media(name: str, user=Depends(get_current_user)):
 
 # ================================================================= search
 @router.get("/api/search")
-def search(q: str = "", user=Depends(get_current_user), con=Depends(get_db)):
+def search(q: str = "", user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     """Full-text search, limited to courses the user has joined."""
     fq = fts_query(q)
     if not fq:

@@ -1,9 +1,12 @@
-# MedStudy
+# CoMed
+
+<img src="frontend/public/icon.svg" width="72" alt="CoMed comet logo">
 
 A self-hosted study app for clinical rotations (koas). Flashcards with spaced repetition, a Duolingo-style path through each system, notes, guidelines and YouTube videos — in one place, running on your own TrueNAS.
 
 The interface switches between **Bahasa Indonesia** and **English**. Notes and cards can stay in Bahasa.
 
+![CoMed logo, sign-up and home](docs/preview-comed.png)
 ![Home, system path, study-from-zero reading, and quiz](docs/preview.png)
 ![Discover, course leaderboard, a custom theme in night-shift mode, and appearance settings](docs/preview-v2.png)
 
@@ -27,10 +30,13 @@ The interface switches between **Bahasa Indonesia** and **English**. Notes and c
 
 **Admin panel** (`/admin`, admins only)
 - **Overview**: users, weekly activity, courses by visibility, card count, storage used, backup download, search re-index.
-- **Users**: add, reset passwords, delete, and set roles. Roles are **User** (can make their own courses), **Editor** (can also edit featured courses) and **Admin**. You can also open self sign-up.
+- **Users**: add, reset passwords, delete, and set roles. Roles are **User** (can make their own courses), **Editor** (can also edit featured courses) and **Admin**. The only way to make someone an Editor or Admin is to change their role here.
 - **Courses**: every course on the server, including private ones. Change visibility (private / public / featured), toggle auto-join, or delete.
 - **Themes**: build custom themes for everyone. Pick 10 colours for light and for dark mode, a font and corner style, with a live preview.
 - **Server**: server name (shown in the menu and browser tab), sign-ups on/off, leaderboards on/off, and default language.
+
+**Accounts**
+- The sign-in page has a **Create account** tab, which is on by default. Every self-made account is a regular **User**. Promote people in Admin → Users. If you'd rather hand out accounts yourself, switch sign-ups off under Admin → Server.
 
 **Themes**
 - Every user picks **auto / light / night-shift (dark)** mode, an **accent colour** (8 presets), or any **custom theme** the admin made. Button text colour adjusts automatically so it stays readable.
@@ -62,27 +68,27 @@ TrueNAS custom apps are Docker Compose files, but they need a **prebuilt image**
 
 ### Step 0: create a dataset for the data (both options)
 
-1. **Datasets** → select your pool → **Add Dataset** → name it, e.g. `apps/medstudy`, and use the **Apps** preset.
+1. **Datasets** → select your pool → **Add Dataset** → name it, e.g. `apps/comed`, and use the **Apps** preset.
 2. Make sure the dataset is owned by user/group **apps (568)**. The container also fixes this itself on start.
 
 Everything the app stores (database, uploaded PDFs, Anki media) lives in that dataset.
 
 ### Option A: GitHub builds the image (recommended; easy updates)
 
-1. Create a GitHub repository (e.g. `medstudy`) and upload this whole folder to it. The included workflow `.github/workflows/docker-publish.yml` builds the image automatically on each push, for both amd64 and arm64.
-2. Wait for the **Actions** tab to show a green check. The image will be at `ghcr.io/<your-username>/medstudy:latest`.
-3. On GitHub: your profile → **Packages** → `medstudy` → **Package settings** → **Change visibility → Public**. Otherwise TrueNAS can't pull it without credentials.
+1. Create a GitHub repository (e.g. `comed`) and upload this whole folder to it. The included workflow `.github/workflows/docker-publish.yml` builds the image automatically on each push, for both amd64 and arm64.
+2. Wait for the **Actions** tab to show a green check. The image will be at `ghcr.io/<your-username>/comed:latest`.
+3. On GitHub: your profile → **Packages** → `comed` → **Package settings** → **Change visibility → Public**. Otherwise TrueNAS can't pull it without credentials.
 4. In TrueNAS: **Apps → Discover Apps → ⋮ (next to *Custom App*) → Install via YAML**. Paste the contents of `truenas-app.yaml`, replace `YOUR_GITHUB_USERNAME` and the pool name, and save.
 5. Open `http://<truenas-ip>:8484`.
 
-**To update later:** push your changes to GitHub and wait for the build to finish. Then run `sudo docker pull ghcr.io/<your-username>/medstudy:latest` in the TrueNAS shell and stop/start the app from the Apps page. Your data stays in the dataset.
+**To update later:** push your changes to GitHub and wait for the build to finish. Then run `sudo docker pull ghcr.io/<your-username>/comed:latest` in the TrueNAS shell and stop/start the app from the Apps page. Your data stays in the dataset.
 
 ### Option B: build directly on the TrueNAS box (no GitHub)
 
-1. Copy this folder to the NAS, e.g. `/mnt/tank/apps/medstudy-src`.
+1. Copy this folder to the NAS, e.g. `/mnt/tank/apps/comed-src`.
 2. **System → Shell** (or SSH), then:
    ```bash
-   cd /mnt/tank/apps/medstudy-src
+   cd /mnt/tank/apps/comed-src
    # edit docker-compose.yml: set the volume path to your dataset
    sudo docker compose up -d --build
    ```
@@ -92,7 +98,7 @@ This works, but the container won't appear in the TrueNAS Apps UI. If you prefer
 
 ### First run
 
-The first visit asks you to create the **admin account** and choose whether to add the topic outline and sample topic. These go into a featured, auto-join course called *Kurikulum Koas*. Add friends under **Admin → Users**, or turn on sign-ups under **Admin → Server**.
+The first visit asks you to create the **admin account** and choose whether to add the topic outline and sample topic. These go into a featured, auto-join course called *Kurikulum Koas*. Friends can create their own accounts from the sign-in page, or you can add them under **Admin → Users**.
 
 ### Upgrading from the first version
 
@@ -103,11 +109,13 @@ Just update the image and restart. On start-up the database upgrades itself:
 
 Snapshot the dataset before upgrading, just in case.
 
+**Coming from the MedStudy name?** The database file is renamed from `medstudy.db` to `comed.db` automatically on first start, and a server name still set to "MedStudy" becomes "CoMed". The Docker image is now `ghcr.io/<your-username>/comed`. Change the `image:` line of the app in TrueNAS (Apps → the app → Edit) once the new build has finished. Your dataset path stays exactly as it is.
+
 ### Backups
 
-- Easiest: set a **periodic snapshot task** on the `apps/medstudy` dataset (Data Protection → Periodic Snapshot Tasks). That captures the database, PDFs and media.
+- Easiest: set a **periodic snapshot task** on the `apps/comed` dataset (Data Protection → Periodic Snapshot Tasks). That captures the database, PDFs and media.
 - The admin can also download a consistent copy of the database from **Settings → Data → Download database backup**.
-- To restore: stop the app, put `medstudy.db` back into the dataset, and start it again.
+- To restore: stop the app, put `comed.db` back into the dataset, and start it again.
 
 ### Using it outside your home network
 

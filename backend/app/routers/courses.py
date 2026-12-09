@@ -69,7 +69,7 @@ class FlagIn(BaseModel):
 
 
 @router.get("/courses")
-def my_courses(user=Depends(get_current_user), con=Depends(get_db)):
+def my_courses(user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     active = _active(con, user)
     rows = _fetch(con, user, "me.user_id IS NOT NULL", {},
                   "CASE c.visibility WHEN 'featured' THEN 0 ELSE 1 END, me.joined_at, c.id")
@@ -77,7 +77,7 @@ def my_courses(user=Depends(get_current_user), con=Depends(get_db)):
 
 
 @router.get("/courses/discover")
-def discover(q: str = "", user=Depends(get_current_user), con=Depends(get_db)):
+def discover(q: str = "", user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     active = _active(con, user)
     like = f"%{q.strip()}%"
     search = " AND (c.title LIKE :q OR c.description LIKE :q OR u.display_name LIKE :q)" if q.strip() else ""
@@ -89,7 +89,7 @@ def discover(q: str = "", user=Depends(get_current_user), con=Depends(get_db)):
 
 
 @router.post("/courses")
-def create_course(data: CourseIn, user=Depends(get_current_user), con=Depends(get_db)):
+def create_course(data: CourseIn, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     title = (data.title or "").strip()
     if not title:
         raise HTTPException(400, "name_required")
@@ -104,7 +104,7 @@ def create_course(data: CourseIn, user=Depends(get_current_user), con=Depends(ge
 
 
 @router.get("/courses/{course_id}")
-def get_course_detail(course_id: int, user=Depends(get_current_user), con=Depends(get_db)):
+def get_course_detail(course_id: int, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     require_view(con, user, course_id)
     from .content import list_systems
     row = _fetch(con, user, "c.id=:cid", {"cid": course_id})[0]
@@ -114,7 +114,7 @@ def get_course_detail(course_id: int, user=Depends(get_current_user), con=Depend
 
 
 @router.patch("/courses/{course_id}")
-def update_course(course_id: int, data: CourseIn, user=Depends(get_current_user), con=Depends(get_db)):
+def update_course(course_id: int, data: CourseIn, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     c = require_edit(con, user, course_id)
     for f in ("title", "description", "icon", "color"):
         v = getattr(data, f)
@@ -146,7 +146,7 @@ def update_course(course_id: int, data: CourseIn, user=Depends(get_current_user)
 
 
 @router.delete("/courses/{course_id}")
-def delete_course(course_id: int, user=Depends(get_current_user), con=Depends(get_db)):
+def delete_course(course_id: int, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     c = require_view(con, user, course_id)
     if not (user["is_admin"] or c["owner_id"] == user["id"]):
         raise HTTPException(403, "forbidden")
@@ -157,14 +157,14 @@ def delete_course(course_id: int, user=Depends(get_current_user), con=Depends(ge
 
 
 @router.post("/courses/{course_id}/join")
-def join(course_id: int, user=Depends(get_current_user), con=Depends(get_db)):
+def join(course_id: int, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     require_view(con, user, course_id)
     enroll(con, user["id"], course_id, share=user_settings(user).get("share_progress_default"))
     return {"ok": True}
 
 
 @router.post("/courses/{course_id}/leave")
-def leave(course_id: int, user=Depends(get_current_user), con=Depends(get_db)):
+def leave(course_id: int, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     c = require_view(con, user, course_id)
     if c["owner_id"] == user["id"]:
         raise HTTPException(400, "owner_cannot_leave")
@@ -173,7 +173,7 @@ def leave(course_id: int, user=Depends(get_current_user), con=Depends(get_db)):
 
 
 @router.post("/courses/{course_id}/share")
-def share_progress(course_id: int, data: FlagIn, user=Depends(get_current_user), con=Depends(get_db)):
+def share_progress(course_id: int, data: FlagIn, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     require_view(con, user, course_id)
     if not is_member(con, user, course_id):
         enroll(con, user["id"], course_id)
@@ -183,7 +183,7 @@ def share_progress(course_id: int, data: FlagIn, user=Depends(get_current_user),
 
 
 @router.post("/courses/{course_id}/activate")
-def activate(course_id: int, user=Depends(get_current_user), con=Depends(get_db)):
+def activate(course_id: int, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     require_view(con, user, course_id)
     if not is_member(con, user, course_id):
         enroll(con, user["id"], course_id, share=user_settings(user).get("share_progress_default"))
@@ -195,7 +195,7 @@ def activate(course_id: int, user=Depends(get_current_user), con=Depends(get_db)
 
 # ------------------------------------------------------------------ copy ("make my own editable version")
 @router.post("/courses/{course_id}/copy")
-def copy_course(course_id: int, user=Depends(get_current_user), con=Depends(get_db)):
+def copy_course(course_id: int, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     src = require_view(con, user, course_id)
     t = now()
     suffix = " (salinan)" if user["lang"] == "id" else " (copy)"
@@ -262,7 +262,7 @@ def _week_start_ts(settings) -> int:
 
 
 @router.get("/courses/{course_id}/leaderboard")
-def leaderboard(course_id: int, period: str = "week", user=Depends(get_current_user), con=Depends(get_db)):
+def leaderboard(course_id: int, period: str = "week", user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     from .auth_routes import site_settings
     require_view(con, user, course_id)
     if not site_settings(con)["leaderboards"]:

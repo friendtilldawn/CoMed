@@ -2,8 +2,8 @@
 # 1) Replace YOUR_GITHUB_USERNAME with the account that hosts the repo (see README, Option A)
 # 2) Replace "tank" with your pool name and create the dataset first (owned by user "apps")
 services:
-  medstudy:
-    image: ghcr.io/friendtilldawn/comed:latest
+  comed:
+    image: ghcr.io/YOUR_GITHUB_USERNAME/comed:latest
     restart: unless-stopped
     ports:
       - "8484:8000"
@@ -12,4 +12,4 @@ services:
       PUID: "568"
       PGID: "568"
     volumes:
-      - /mnt/tank/appData/medstudy/data:/data
+      - /mnt/tank/apps/comed:/data
