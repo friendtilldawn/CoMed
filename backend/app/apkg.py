@@ -374,7 +374,7 @@ def import_apkg(con, path: str, mode: str, system_id: int | None = None, topic_i
                 " VALUES (?, '', '🗂️', '#46617A', ?, 'private', ?, ?, ?)",
                 (title, owner_id, next_position(con, "courses", "1=1", ()), now(), now()),
             ).lastrowid
-            con.execute("INSERT OR IGNORE INTO course_members(user_id, course_id, joined_at) VALUES (?,?,?)",
+            con.execute("INSERT OR IGNORE INTO course_members(user_id, course_id, joined_at, share_progress) VALUES (?,?,?,1)",
                         (owner_id, course_id, now()))
             course_title = title
 

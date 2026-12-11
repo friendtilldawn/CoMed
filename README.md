@@ -6,15 +6,27 @@ A self-hosted study app for clinical rotations (koas). Flashcards with spaced re
 
 The interface switches between **Bahasa Indonesia** and **English**. Notes and cards can stay in Bahasa.
 
-![CoMed logo, sign-up and home](docs/preview-comed.png)
-![Home, system path, study-from-zero reading, and quiz](docs/preview.png)
-![Discover, course leaderboard, a custom theme in night-shift mode, and appearance settings](docs/preview-v2.png)
+![The Cardiology path on desktop and on a phone](docs/screens/path.png)
+
+| | |
+|---|---|
+| ![Home on desktop and phone](docs/screens/home.png) | ![A review card with the answer shown, desktop and phone](docs/screens/study.png) |
+| **Home**: what's due, daily goal, streak, rotation countdown | **Review**: answer shown, next interval on every button |
+| ![A topic note on desktop and phone](docs/screens/notes.png) | ![Course leaderboard on desktop and phone](docs/screens/leaderboard.png) |
+| **Notes**: per system and per disease, with callouts | **Leaderboard**: weekly and all-time, per course |
+| ![Socials list with statuses on desktop and phone](docs/screens/people.png) | ![A profile with banner, status and stats](docs/screens/profile.png) |
+| **Socials**: who's studying, online, away or busy | **Profiles**: photo, banner, bio and study stats |
+| ![Messages with a photo and a course invite](docs/screens/messages.png) | ![Admin invites on desktop and phone](docs/screens/invites.png) |
+| **Messages**: text, photos and course invites | **Admin → Invites**: single-use sign-up links |
+| ![The path in night-shift mode, desktop and phone](docs/screens/path-dark.png) | |
+| **Night shift**: the dark theme | |
 
 ## What's inside
 
 **Studying**
 - **Study from zero ("Belajar dari nol")**: read 5–10 cards (adjustable) with question *and* answer shown, then the same batch is quizzed back. Cards you miss come back before the batch ends.
 - **Spaced repetition (FSRS)**: the same algorithm family modern Anki uses. Again / Hard / Good / Easy with the next interval shown on each button. Undo, star, suspend, and leech detection (cards you keep forgetting get flagged).
+- **Review ahead**: when nothing is due, study the cards coming up in the next 1, 3 or 7 days, soonest first (from Home or the end of a review). Handy before an exam or a day off. The cards are rescheduled from today as normal.
 - **High-yield drill**: quick-fire questions filtered by category (red flags, treatment, diagnosis & tests…), weak cards or starred cards. Drills don't change your review schedule, so they're safe the night before an exam.
 - **Card categories built for rotations**: Definition & criteria · Clinical features · Investigations · Treatment · Red flags · Other · Physiology. New cards are taught in that order, so **physiology comes last** (toggle in Settings).
 
@@ -24,22 +36,35 @@ The interface switches between **Bahasa Indonesia** and **English**. Notes and c
 - **Private courses**: anything a user creates or imports is visible only to them.
 - **Public courses**: a user can share their course. It shows up under *Shared by the community* in **Discover**, where others can join it, but only the owner can edit it. Anyone can also **make their own copy** of a course to edit freely.
 - **Discover** page: featured courses, community courses, your courses, search, plus buttons to create a course or import an .apkg as a new course.
-- **Leaderboards (opt-in)**: in each shared course, members choose to show their XP, cards learned, mastery and streak. There's a weekly and an all-time view. XP is 1–3 per answer (by grade), +5 per new card learned, +1 per correct drill answer. Your row is visible only to you until you opt in. You can set a default in Settings → Privacy, and the admin can switch leaderboards off for the whole server.
+- **Leaderboards (on by default)**: in each shared course, members show their XP, cards learned, mastery and streak. There's a weekly and an all-time view. XP is 1–3 per answer (by grade), +5 per new card learned, +1 per correct drill answer. Anyone can hide themselves from a course's board (Leaderboard tab) or for every new course they join (Settings → Privacy), and the admin can switch leaderboards off for the whole server.
+
+**Socials**
+- **Everyone on the server sees everyone** in the Socials tab. Friends are an extra layer on top: send a request, they accept, and you show up in each other's *Friends* list. You can remove a friend at any time.
+- **Status** next to every photo: 🟢 *Studying &lt;course&gt;* (during a learn, review or drill session) or *Online*, 🟡 *Away* (tab still open but no activity for 15 minutes), 🔴 *Do not disturb*, ⚪ *Offline*. Pick *Auto*, *Do not disturb* or *Appear offline* at the top of Socials or in Settings → Socials.
+- **Who can see my status**: everyone (default), friends only, or nobody. People who can't see it see you as offline. A private course's name is only shown to people who can open that course.
+- **Profiles**: photo, banner (an image or one of 8 colours), a short bio, streak, cards learned, reviews this week, friends and public courses. Photos are cropped and shrunk in the browser before upload.
+- **Messages**: one-to-one chats with text, photos and course invites. Attach any course you can share: a private course can only be shared by its owner, and people who join it can study it but not edit it. Unsend your own messages, see when the last one was read, and limit who can message you (everyone or friends only). New messages arrive within a few seconds while the chat is open; the unread count shows in the menu.
+- **Block** someone from their profile (⋯ menu): you disappear from each other's Socials, the friendship ends and messages stop. They aren't told. Unblock in Settings → Socials.
+
+> **Privacy note:** messages aren't end-to-end encrypted. They're stored in the database on your TrueNAS, so whoever runs the server can read them. Fine for "what time is visite?", but keep patient details out of chats.
 
 > **Privacy note:** private courses hide cards, notes, PDFs and search results from other users. But images and audio inside cards are served by an unguessable link to any signed-in user who has that link. Don't put identifiable patient photos in cards.
 
 **Admin panel** (`/admin`, admins only)
 - **Overview**: users, weekly activity, courses by visibility, card count, storage used, backup download, search re-index.
+- **Invites**: create sign-up codes and links (`https://your-address/join/ABCD-EFGH`). Choose single-use or up to 50 uses, and an expiry (1 / 7 / 30 days or never). Copy the link or send it straight to WhatsApp. The list shows who used each invite; cancel any that haven't been used up.
 - **Users**: add, reset passwords, delete, and set roles. Roles are **User** (can make their own courses), **Editor** (can also edit featured courses) and **Admin**. The only way to make someone an Editor or Admin is to change their role here.
 - **Courses**: every course on the server, including private ones. Change visibility (private / public / featured), toggle auto-join, or delete.
 - **Themes**: build custom themes for everyone. Pick 10 colours for light and for dark mode, a font and corner style, with a live preview.
-- **Server**: server name (shown in the menu and browser tab), sign-ups on/off, leaderboards on/off, and default language.
+- **Server**: server name (shown in the menu, browser tab and link previews), who can create an account (invite only / anyone / nobody), public address (used in invite links and link previews), theme for new users, leaderboards on/off, and default language.
 
 **Accounts**
-- The sign-in page has a **Create account** tab, which is on by default. Every self-made account is a regular **User**. Promote people in Admin → Users. If you'd rather hand out accounts yourself, switch sign-ups off under Admin → Server.
+- Sign-up is **invite only** by default. Make an invite in **Admin → Invites** and send the link: it opens the *Create account* tab with the code filled in. People can also type the code on the sign-in page.
+- Every self-made account is a regular **User**, whatever the invite. Promote people in Admin → Users.
+- Admin → Server can switch sign-up to **Anyone** (no code needed) or **Nobody** (you add accounts yourself under Admin → Users).
 
 **Themes**
-- Every user picks **auto / light / night-shift (dark)** mode, an **accent colour** (8 presets), or any **custom theme** the admin made. Button text colour adjusts automatically so it stays readable.
+- New accounts start in **light** mode (the admin can change this default). Each person can pick **light / night shift (dark) / follow device**, an **accent colour** (8 presets), or any **custom theme** the admin made. Button text colour adjusts automatically so it stays readable.
 
 **Organising**
 - **Systems → topics → cards**, with a path for each system. Topics unlock in order (Duolingo-style). You can turn locking off, or open a single locked topic if a patient needs it today. Each topic node shows progress, and goes gold once ≥80% of its cards are mature.
@@ -98,7 +123,7 @@ This works, but the container won't appear in the TrueNAS Apps UI. If you prefer
 
 ### First run
 
-The first visit asks you to create the **admin account** and choose whether to add the topic outline and sample topic. These go into a featured, auto-join course called *Kurikulum Koas*. Friends can create their own accounts from the sign-in page, or you can add them under **Admin → Users**.
+The first visit asks you to create the **admin account** and choose whether to add the topic outline and sample topic. These go into a featured, auto-join course called *Kurikulum Koas*. To bring friends in, send them an invite link from **Admin → Invites**, or add accounts yourself under **Admin → Users**.
 
 ### Upgrading from the first version
 
@@ -111,6 +136,14 @@ Snapshot the dataset before upgrading, just in case.
 
 **Coming from the MedStudy name?** The database file is renamed from `medstudy.db` to `comed.db` automatically on first start, and a server name still set to "MedStudy" becomes "CoMed". The Docker image is now `ghcr.io/<your-username>/comed`. Change the `image:` line of the app in TrueNAS (Apps → the app → Edit) once the new build has finished. Your dataset path stays exactly as it is.
 
+### Upgrading to the invites version
+
+The database upgrades itself on start-up. Three things change for existing servers:
+- **Sign-up becomes invite only.** If you'd rather keep it open, set *Who can create an account* to **Anyone** in Admin → Server. If sign-ups were switched off before, they stay off.
+- **Leaderboards are on for everyone** in the courses they've joined. Anyone who wants to stay hidden can turn it off on the course's Leaderboard tab.
+- People who never chose a theme now get **light** instead of following their device. Anyone who picked a mode keeps it.
+- **Socials** appear for everyone. Nobody is friends with anyone yet, statuses are visible to everyone by default, and anyone can message anyone until they change it in Settings → Socials.
+
 ### Backups
 
 - Easiest: set a **periodic snapshot task** on the `apps/comed` dataset (Data Protection → Periodic Snapshot Tasks). That captures the database, PDFs and media.
@@ -119,7 +152,18 @@ Snapshot the dataset before upgrading, just in case.
 
 ### Using it outside your home network
 
-The easiest secure option is the **Tailscale** app from the TrueNAS catalog: install Tailscale on your phone too and open `http://<truenas-tailscale-name>:8484`. If you put it behind a reverse proxy with HTTPS (e.g. Nginx Proxy Manager or Tailscale Serve), the app also becomes installable to your phone's home screen. Don't port-forward it straight to the internet.
+The easiest secure option is the **Tailscale** app from the TrueNAS catalog: install Tailscale on your phone too and open `http://<truenas-tailscale-name>:8484`.
+
+To use your own domain (for example `study.friendtilldawn.com` and `comed.friendtilldawn.com`), put it behind a reverse proxy with HTTPS, such as Nginx Proxy Manager or a Cloudflare Tunnel, rather than port-forwarding 8484 directly. Point every subdomain at the same app; it works on all of them. With HTTPS the app can also be installed to a phone's home screen. Keep sign-up on **Invite only** while it's on the internet.
+
+### Link previews (WhatsApp, Telegram, Discord…)
+
+Sending the address in a chat shows a landscape card: the CoMed name, a one-line description and a picture of the app on desktop (`frontend/public/og-image.jpg`, 1200×630). Invite links get their own title ("Kamu diundang ke CoMed"). The card uses the address you sent, so both subdomains work. To always use one address, set **Public address** in Admin → Server.
+
+If a preview doesn't show up:
+- The preview needs a public **https** address. WhatsApp can't see `192.168.x.x` or Tailscale addresses.
+- Your proxy must pass the original host on. Nginx Proxy Manager and Cloudflare Tunnel do this by default.
+- WhatsApp caches previews for a while. A link you sent before this update may show the old card. New links, or the same link with `?v=2` at the end, pick up the new one.
 
 ### Settings you can change (environment variables)
 
@@ -170,7 +214,8 @@ backend/                FastAPI + SQLite (no external database needed)
   app/progress.py       path / unlock logic and progress stats
   app/perms.py          who can see / edit each course
   app/routers/courses.py  discover, join, copy, share, leaderboard
-  app/routers/admin.py  admin overview, courses, server settings, themes
+  app/routers/admin.py  admin overview, courses, server settings, themes, invites
+  app/routers/social.py status, profiles, friends, blocking, messages
   app/seed.py           systems, topic outline, sample topic
   app/routers/          auth, content, cards, study, import
 frontend/               React (Vite), no UI framework; fonts bundled for offline use
@@ -178,6 +223,9 @@ frontend/               React (Vite), no UI framework; fonts bundled for offline
   src/pages/Study.jsx   learn-from-zero, review, drill
   src/pages/Courses.jsx discover, course page, leaderboard, course settings
   src/pages/Admin.jsx   admin panel + theme editor
+  src/pages/People.jsx  Socials list, profiles
+  src/pages/Messages.jsx conversations and chat
+  src/components/Social.jsx avatars, status dots, presence heartbeat
   src/theme.js          theme engine (accents, custom themes, derived colours)
   src/components/PathView.jsx   the ECG-style system path
 Dockerfile              multi-stage build (Node → Python slim)
@@ -199,7 +247,7 @@ API docs are at `/api/docs` while the app is running.
 ## Ideas for next versions
 
 - Course-level editors (invite a friend to co-edit your public course)
-- Friend/follow lists and weekly leagues across courses
+- Study streaks with friends and weekly leagues across courses
 - Case-vignette (MCQ) mode for UKMPPD-style practice, linked to topics
 - Lab reference values and drug-dose quick sheets pinned per system
 - "Make a card from this sentence" while reading notes

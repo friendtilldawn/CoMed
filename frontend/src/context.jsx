@@ -39,6 +39,7 @@ export function AuthProvider({ children }) {
   }, [])
 
   const logout = useCallback(async () => {
+    await api.post('/api/presence/leave').catch(() => {})
     await api.post('/api/auth/logout')
     setState((s) => ({ ...s, user: null }))
   }, [])
@@ -128,9 +129,10 @@ export const useToast = () => useContext(ToastCtx)
 
 // ------------------------------------------------------------------ theme
 export function useTheme() {
-  const { user } = useAuth()
+  const { user, site } = useAuth()
   const st = user?.settings
-  const mode = st?.theme || localStorage.getItem('ms_theme') || 'auto'
+  // New accounts get the server's default (light unless the admin changes it); "auto" follows the device.
+  const mode = st?.theme || localStorage.getItem('ms_theme') || site?.default_theme || document.documentElement.getAttribute('data-default-theme') || 'light'
   const [themes, setThemes] = useState(null)
   const [version, setVersion] = useState(0)
 

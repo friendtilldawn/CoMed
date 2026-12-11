@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api } from '../api'
 import Icon from '../components/Icon'
+import { Avatar } from '../components/Social'
 import { Bar, ConfirmButton, Empty, ErrorBox, Field, Modal, Spinner, Tabs } from '../components/ui'
 import { useAuth, useLoad, useT, useToast } from '../context'
 import { pct } from '../util'
@@ -337,6 +338,7 @@ function Leaderboard({ course, onChanged }) {
           {data.rows.map((r) => (
             <li key={r.user_id} className={`board-row ${r.is_me ? 'me' : ''} ${!r.shared ? 'private' : ''}`}>
               <span className="board-rank">{r.rank ? (r.rank <= 3 ? MEDALS[r.rank - 1] : r.rank) : '–'}</span>
+              <Link to={`/people/${r.user_id}`} className="board-avatar" aria-label={r.name}><Avatar user={{ id: r.user_id, display_name: r.name, avatar: r.avatar }} size={38} /></Link>
               <span className="board-name">
                 <b>{r.name}{r.is_me && ` (${t('you')})`}</b>
                 <span className="small muted">

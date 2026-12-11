@@ -15,23 +15,52 @@ from ..common import (
 from ..db import TMP_DIR, connect, get_db, get_meta, now, rows_to_list
 from ..seed import seed_content
 
-# Sign-ups are open by default; new accounts are always regular users (admins promote them in Admin → Users).
-SITE_DEFAULTS = {"site_name": "CoMed", "allow_registration": "1", "leaderboards": "1", "default_lang": "id"}
+# registration: "open" (anyone), "invite" (needs a code from Admin → Invites), "closed".
+# New accounts are always regular users; admins promote them in Admin → Users.
+SITE_DEFAULTS = {"site_name": "CoMed", "registration": "invite", "leaderboards": "1", "default_lang": "id",
+                 "default_theme": "light", "public_url": ""}
+INVITE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # no 0/O/1/I
 
 
 def site_settings(con) -> dict:
     out = {}
     for k, v in SITE_DEFAULTS.items():
         val = get_meta(con, f"site_{k}", v)
-        out[k] = val in ("1", "true", "True") if k in ("allow_registration", "leaderboards") else val
+        out[k] = val in ("1", "true", "True") if k == "leaderboards" else val
+    if out["registration"] not in ("open", "invite", "closed"):
+        out["registration"] = "invite"
+    if out["default_theme"] not in ("light", "dark", "auto"):
+        out["default_theme"] = "light"
+    out["allow_registration"] = out["registration"] != "closed"  # kept for older clients
     return out
+
+
+def new_user_settings(con) -> str:
+    return dumps({"theme": site_settings(con)["default_theme"], "share_progress_default": True})
+
+
+def check_invite(con, code: str):
+    """Returns (invite_row, None) if usable, else (None, reason)."""
+    code = (code or "").strip().upper().replace(" ", "")
+    if not code:
+        return None, "invite_required"
+    inv = con.execute("SELECT * FROM signup_invites WHERE code=?", (code,)).fetchone()
+    if not inv:
+        return None, "invite_invalid"
+    if inv["revoked"]:
+        return None, "invite_revoked"
+    if inv["expires_at"] and inv["expires_at"] < now():
+        return None, "invite_expired"
+    if inv["uses"] >= inv["max_uses"]:
+        return None, "invite_used"
+    return inv, None
 
 
 def enroll_defaults(con, user_id):
     """New users join every featured course marked auto-enroll."""
     con.execute(
-        "INSERT OR IGNORE INTO course_members(user_id, course_id, joined_at) "
-        "SELECT ?, id, ? FROM courses WHERE visibility='featured' AND auto_enroll=1", (user_id, now()))
+        "INSERT OR IGNORE INTO course_members(user_id, course_id, joined_at, share_progress) "
+        "SELECT ?, id, ?, 1 FROM courses WHERE visibility='featured' AND auto_enroll=1", (user_id, now()))
 
 router = APIRouter(prefix="/api")
 
@@ -81,6 +110,7 @@ def setup(data: SetupIn, request: Request, response: Response, con=Depends(get_d
         " VALUES (?,?,?,1,1,?, '{}', ?)",
         (data.username.strip(), hash_password(data.password), data.display_name.strip() or data.username.strip(), lang, now()),
     )
+    con.execute("UPDATE users SET settings=? WHERE id=?", (new_user_settings(con), cur.lastrowid))
     seed_content(con, cur.lastrowid, outline=data.seed_outline, demo=data.seed_demo)
     rebuild_search_index(con)
     token = create_session(con, cur.lastrowid)
@@ -94,22 +124,41 @@ class RegisterIn(BaseModel):
     password: str
     display_name: str = ""
     lang: str = "id"
+    invite: str = ""
+
+
+@router.get("/auth/invite/{code}")
+def invite_status(code: str, con=Depends(get_db, scope="function")):
+    inv, reason = check_invite(con, code)
+    return {"valid": inv is not None, "reason": reason, "registration": site_settings(con)["registration"]}
 
 
 @router.post("/auth/register")
 def register(data: RegisterIn, request: Request, response: Response, con=Depends(get_db, scope="function")):
-    if not site_settings(con)["allow_registration"]:
+    mode = site_settings(con)["registration"]
+    if mode == "closed":
         raise HTTPException(403, "registration_closed")
+    inv = None
+    if mode == "invite" or data.invite.strip():
+        inv, reason = check_invite(con, data.invite)
+        if not inv:
+            raise HTTPException(400, reason)
     if len(data.username.strip()) < 2 or len(data.password) < 6:
         raise HTTPException(400, "invalid_credentials_format")
     if con.execute("SELECT 1 FROM users WHERE username=?", (data.username.strip(),)).fetchone():
         raise HTTPException(400, "username_taken")
     uid = con.execute(
         "INSERT INTO users(username, password_hash, display_name, is_admin, can_edit, lang, settings, created_at)"
-        " VALUES (?,?,?,0,0,?, '{}', ?)",
+        " VALUES (?,?,?,0,0,?,?,?)",
         (data.username.strip(), hash_password(data.password), data.display_name.strip() or data.username.strip(),
-         data.lang if data.lang in ("id", "en") else "id", now()),
+         data.lang if data.lang in ("id", "en") else "id", new_user_settings(con), now()),
     ).lastrowid
+    if inv:
+        # Atomic: only count the use if the invite still has room (protects against two sign-ups racing).
+        cur = con.execute("UPDATE signup_invites SET uses=uses+1 WHERE id=? AND uses < max_uses AND revoked=0", (inv["id"],))
+        if cur.rowcount != 1:
+            raise HTTPException(400, "invite_used")
+        con.execute("INSERT INTO invite_redemptions(invite_id, user_id, redeemed_at) VALUES (?,?,?)", (inv["id"], uid, now()))
     enroll_defaults(con, uid)
     token = create_session(con, uid)
     _set_cookie(response, token, request)
@@ -210,6 +259,7 @@ def create_user(data: UserIn, admin=Depends(require_admin), con=Depends(get_db, 
             int(bool(data.is_admin)), int(bool(data.can_edit)), admin["lang"], now(),
         ),
     )
+    con.execute("UPDATE users SET settings=? WHERE id=?", (new_user_settings(con), cur.lastrowid))
     enroll_defaults(con, cur.lastrowid)
     return {"id": cur.lastrowid}
 

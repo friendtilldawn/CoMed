@@ -291,7 +291,7 @@ def seed_content(con, owner_id, outline=True, demo=True):
                 "INSERT INTO notes(system_id, topic_id, kind, title, body, updated_at) VALUES (?,?,?,?,?,?)",
                 (sid, None, "summary", "Ringkasan Kardiologi", DEMO_SYSTEM_SUMMARY, t),
             )
-    con.execute("INSERT OR IGNORE INTO course_members(user_id, course_id, joined_at) VALUES (?,?,?)", (owner_id, course_id, t))
+    con.execute("INSERT OR IGNORE INTO course_members(user_id, course_id, joined_at, share_progress) VALUES (?,?,?,1)", (owner_id, course_id, t))
     return course_id
 
 

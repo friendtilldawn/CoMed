@@ -6,6 +6,7 @@ import { ConfirmButton, Field, Modal } from '../components/ui'
 import { ACCENTS } from '../theme'
 import { ThemePreview } from './Admin'
 import { useAuth, useLoad, useT, useToast } from '../context'
+import { Avatar, BANNERS, bannerBg, resizeImage, StatusDot } from '../components/Social'
 
 function Section({ id, title, children }) {
   return (
@@ -62,7 +63,8 @@ export default function Settings() {
         {user.is_admin && <Link to="/admin" className="settings-link"><Icon name="shield" /> {t('nav_admin')}</Link>}
       </nav>
 
-      <Section title={t('profile')}>
+      <Section id="profile" title={t('profile')}>
+        <ProfileLook />
         <Field label={t('display_name')}>
           <input defaultValue={user.display_name} onBlur={(e) => e.target.value !== user.display_name && updateMe({ display_name: e.target.value })} />
         </Field>
@@ -113,6 +115,10 @@ export default function Settings() {
 
       <Section id="rotations" title={t('rotations')}>
         <Rotations />
+      </Section>
+
+      <Section id="socials" title={t('socials_settings')}>
+        <SocialSettings />
       </Section>
 
       <Section title={t('privacy')}>
@@ -317,6 +323,152 @@ function Appearance({ settings: s, setSetting }) {
           </div>
         )}
         {custom && <button className="btn btn-small btn-ghost" onClick={() => setSetting('custom_theme_id', 0)}>{t('use_default_theme')}</button>}
+      </div>
+    </div>
+  )
+}
+
+// ------------------------------------------------------------------ profile picture, banner, bio
+function ProfileLook() {
+  const { t, errorText } = useT()
+  const { user, setUser } = useAuth()
+  const toast = useToast()
+  const [busy, setBusy] = useState(null)
+  const upload = (kind) => async (e) => {
+    const f = e.target.files?.[0]
+    e.target.value = ''
+    if (!f) return
+    setBusy(kind)
+    try {
+      const blob = await resizeImage(f, kind === 'avatar' ? { width: 384, height: 384, quality: 0.88 } : { width: 1500, height: 500, quality: 0.85 })
+      const fd = new FormData()
+      fd.append('file', blob, `${kind}.jpg`)
+      const r = await api.form(`/api/me/image/${kind}`, fd)
+      setUser({ ...user, [kind]: r.url })
+      toast(t('saved'))
+    } catch (err) {
+      toast(err.message === 'bad_image' ? t('err_bad_image') : errorText(err), 'error')
+    } finally {
+      setBusy(null)
+    }
+  }
+  const remove = async (kind) => {
+    try {
+      await api.del(`/api/me/image/${kind}`)
+      setUser({ ...user, [kind]: null })
+    } catch (err) {
+      toast(errorText(err), 'error')
+    }
+  }
+  const patch = async (body) => {
+    try {
+      const r = await api.patch('/api/me/social', body)
+      setUser({ ...user, bio: r.bio, banner_color: r.banner_color })
+      toast(t('saved'))
+    } catch (err) {
+      toast(errorText(err), 'error')
+    }
+  }
+  return (
+    <div className="profile-look">
+      <div className="look-banner" style={{ background: user.banner ? `center / cover no-repeat url("${user.banner}")` : bannerBg(user.banner_color) }}>
+        <label className="look-btn">
+          <Icon name="camera" size={16} /> {busy === 'banner' ? t('uploading') : user.banner ? t('change_banner') : t('add_banner')}
+          <input type="file" accept="image/*" hidden onChange={upload('banner')} disabled={!!busy} />
+        </label>
+        {user.banner && <button type="button" className="look-btn" onClick={() => remove('banner')}><Icon name="x" size={16} /></button>}
+      </div>
+      <div className="look-row">
+        <label className="look-avatar" title={t('change_photo')}>
+          <Avatar user={user} size={88} />
+          <span className="look-avatar-cam"><Icon name="camera" size={16} /></span>
+          <input type="file" accept="image/*" hidden onChange={upload('avatar')} disabled={!!busy} />
+        </label>
+        <div className="look-actions">
+          <span className="small muted">{busy === 'avatar' ? t('uploading') : t('photo_hint')}</span>
+          {user.avatar && <button type="button" className="btn btn-ghost btn-small" onClick={() => remove('avatar')}>{t('remove_photo')}</button>}
+        </div>
+      </div>
+      {!user.banner && (
+        <div className="field">
+          <span className="field-label">{t('banner_color')}</span>
+          <div className="banner-swatches" role="radiogroup">
+            {Object.keys(BANNERS).map((k) => (
+              <button key={k} type="button" role="radio" aria-checked={user.banner_color === k} aria-label={k}
+                className={user.banner_color === k ? 'on' : ''} style={{ background: bannerBg(k) }} onClick={() => patch({ banner_color: k })} />
+            ))}
+          </div>
+        </div>
+      )}
+      <Field label={t('bio')} hint={t('bio_hint')}>
+        <textarea rows={2} maxLength={160} key={user.bio} defaultValue={user.bio} placeholder={t('bio_ph')}
+          onBlur={(e) => e.target.value.trim() !== (user.bio || '') && patch({ bio: e.target.value })} />
+      </Field>
+    </div>
+  )
+}
+
+// ------------------------------------------------------------------ socials: status, privacy, blocked people
+function SocialSettings() {
+  const { t, errorText } = useT()
+  const { user, setUser } = useAuth()
+  const toast = useToast()
+  const blocks = useLoad(() => api.get('/api/blocks'), [])
+  const patch = async (body) => {
+    try {
+      const r = await api.patch('/api/me/social', body)
+      setUser({ ...user, status_mode: r.status_mode, status_visibility: r.status_visibility, message_privacy: r.message_privacy })
+      api.post('/api/presence', { state: 'active' }).catch(() => {})
+      toast(t('saved'))
+    } catch (err) {
+      toast(errorText(err), 'error')
+    }
+  }
+  const unblock = async (id) => {
+    try {
+      await api.del(`/api/blocks/${id}`)
+      blocks.reload()
+      toast(t('user_unblocked'))
+    } catch (err) {
+      toast(errorText(err), 'error')
+    }
+  }
+  const Choice = ({ field, options, label, hint }) => (
+    <div className="field">
+      <span className="field-label">{label}</span>
+      <div className="segmented wrap-seg" role="radiogroup">
+        {options.map(([v, text, dot]) => (
+          <button key={v} type="button" role="radio" aria-checked={user[field] === v} className={user[field] === v ? 'on' : ''} onClick={() => patch({ [field]: v })}>
+            {dot && <StatusDot status={dot} size={10} />} {text}
+          </button>
+        ))}
+      </div>
+      {hint && <span className="field-hint">{hint}</span>}
+    </div>
+  )
+  return (
+    <div className="stack">
+      <Choice field="status_mode" label={t('my_status')} hint={t('my_status_hint')}
+        options={[['auto', t('mode_auto'), 'online'], ['dnd', t('mode_dnd'), 'dnd'], ['invisible', t('mode_invisible'), 'offline']]} />
+      <Choice field="status_visibility" label={t('who_sees_status')} hint={t('who_sees_status_hint')}
+        options={[['everyone', t('vis_everyone')], ['friends', t('vis_friends')], ['nobody', t('vis_nobody')]]} />
+      <Choice field="message_privacy" label={t('who_can_message')}
+        options={[['everyone', t('vis_everyone')], ['friends', t('vis_friends')]]} />
+      <div className="field">
+        <span className="field-label">{t('blocked_people')}</span>
+        {blocks.data?.length ? (
+          <ul className="blocked-list">
+            {blocks.data.map((b) => (
+              <li key={b.id}>
+                <Avatar user={b} size={32} />
+                <span>{b.display_name} <span className="small muted">@{b.username}</span></span>
+                <button className="btn btn-ghost btn-small" onClick={() => unblock(b.id)}>{t('unblock')}</button>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <span className="field-hint">{t('no_blocked')}</span>
+        )}
       </div>
     </div>
   )

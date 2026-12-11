@@ -49,6 +49,11 @@ export default function Home() {
             <Icon name="book" /> {t('learn_new_cards')}
           </button>
         ) : null}
+        {!d.due_now && d.ahead_7 > 0 && (
+          <button className="btn btn-ghost today-ahead" onClick={() => nav('/study/review?ahead=7')} title={t('review_ahead_hint')}>
+            <Icon name="fastforward" size={18} /> {t('review_ahead')} <span className="pill">{d.ahead_7}</span>
+          </button>
+        )}
         <div className="today-strip">
           <div className="goal">
             <span className="small">{t('daily_goal_progress', { n: d.reviews_today, goal: d.daily_goal })}</span>

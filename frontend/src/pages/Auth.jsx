@@ -1,6 +1,7 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { api } from '../api'
 import { Brand } from '../components/Layout'
+import Icon from '../components/Icon'
 import { useAuth, useT } from '../context'
 
 function LangSwitch() {
@@ -13,14 +14,46 @@ function LangSwitch() {
   )
 }
 
-const EMPTY = { username: '', password: '', confirm: '', display_name: '', seed_outline: true, seed_demo: true }
+const EMPTY = { username: '', password: '', confirm: '', display_name: '', invite: '', seed_outline: true, seed_demo: true }
+
+// Invite links look like /join/ABCD-EFGH (or ?invite=ABCD-EFGH).
+function inviteFromUrl() {
+  const m = window.location.pathname.match(/^\/join\/([A-Za-z0-9-]{4,20})\/?$/)
+  return (m?.[1] || new URLSearchParams(window.location.search).get('invite') || '').toUpperCase()
+}
+
+function InviteField({ value, onChange }) {
+  const { t } = useT()
+  const [check, setCheck] = useState(null)
+  useEffect(() => {
+    const code = value.trim()
+    if (code.replace(/-/g, '').length < 8) return setCheck(null)
+    let live = true
+    const h = setTimeout(() => {
+      api.get(`/api/auth/invite/${encodeURIComponent(code)}`).then((r) => live && setCheck(r)).catch(() => live && setCheck(null))
+    }, 250)
+    return () => { live = false; clearTimeout(h) }
+  }, [value])
+  return (
+    <label className="field">
+      <span className="field-label">{t('invite_code')}</span>
+      <input value={value} onChange={onChange} placeholder="ABCD-EFGH" autoCapitalize="characters" autoCorrect="off" spellCheck={false} required className="mono-input" />
+      {check?.valid && <span className="field-hint ok-text"><Icon name="check" size={14} /> {t('invite_ok')}</span>}
+      {check && !check.valid && <span className="field-hint err-text">{t('err_' + check.reason)}</span>}
+      {!check && <span className="field-hint">{t('invite_code_hint')}</span>}
+    </label>
+  )
+}
 
 export default function AuthPage({ setup }) {
   const { t, lang, errorText } = useT()
   const { setUser, site } = useAuth()
-  const canRegister = !setup && !!site?.allow_registration
-  const [mode, setMode] = useState(() => (canRegister && new URLSearchParams(window.location.search).has('signup') ? 'register' : 'login'))
-  const [f, setF] = useState(EMPTY)
+  const regMode = site?.registration || (site?.allow_registration ? 'open' : 'closed')
+  const canRegister = !setup && regMode !== 'closed'
+  const urlInvite = inviteFromUrl()
+  const [mode, setMode] = useState(() =>
+    canRegister && (urlInvite || new URLSearchParams(window.location.search).has('signup')) ? 'register' : 'login')
+  const [f, setF] = useState(() => ({ ...EMPTY, invite: urlInvite }))
   const [error, setError] = useState(null)
   const [busy, setBusy] = useState(false)
   const register = mode === 'register'
@@ -46,8 +79,9 @@ export default function AuthPage({ setup }) {
       const r = setup
         ? await api.post('/api/auth/setup', { ...body, seed_outline: f.seed_outline, seed_demo: f.seed_demo })
         : register
-          ? await api.post('/api/auth/register', body)
+          ? await api.post('/api/auth/register', { ...body, invite: f.invite })
           : await api.post('/api/auth/login', { username: f.username, password: f.password })
+      if (register && window.location.pathname.startsWith('/join/')) window.history.replaceState(null, '', '/')
       setUser(r.user)
     } catch (err) {
       setError(errorText(err))
@@ -72,8 +106,9 @@ export default function AuthPage({ setup }) {
           </div>
         )}
         <h1>{setup ? t('setup_title') : register ? t('register_title') : t('login_title')}</h1>
-        <p className="muted">{setup ? t('setup_sub') : register ? t('register_sub') : t('login_sub')}</p>
+        <p className="muted">{setup ? t('setup_sub') : register ? (urlInvite ? t('register_sub_invited', { site: site?.site_name || 'CoMed' }) : t('register_sub')) : t('login_sub')}</p>
         <LangSwitch />
+        {register && regMode === 'invite' && <InviteField value={f.invite} onChange={(e) => setF((s) => ({ ...s, invite: e.target.value.toUpperCase() }))} />}
         {newAccount && (
           <label className="field">
             <span className="field-label">{t('display_name')}</span>

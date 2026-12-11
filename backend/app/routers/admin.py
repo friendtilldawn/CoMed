@@ -64,8 +64,11 @@ def all_courses(admin=Depends(require_admin), con=Depends(get_db, scope="functio
 class SiteIn(BaseModel):
     site_name: str | None = None
     allow_registration: bool | None = None
+    registration: str | None = None
     leaderboards: bool | None = None
     default_lang: str | None = None
+    default_theme: str | None = None
+    public_url: str | None = None
 
 
 @router.get("/admin/site")
@@ -80,8 +83,17 @@ def update_site(data: SiteIn, admin=Depends(require_admin), con=Depends(get_db, 
     if data.site_name is not None:
         name = data.site_name.strip()[:40] or "CoMed"
         set_meta(con, "site_site_name", name)
-    if data.allow_registration is not None:
-        set_meta(con, "site_allow_registration", "1" if data.allow_registration else "0")
+    if data.allow_registration is not None and data.registration is None:
+        set_meta(con, "site_registration", "invite" if data.allow_registration else "closed")
+    if data.registration in ("open", "invite", "closed"):
+        set_meta(con, "site_registration", data.registration)
+    if data.default_theme in ("light", "dark", "auto"):
+        set_meta(con, "site_default_theme", data.default_theme)
+    if data.public_url is not None:
+        url = data.public_url.strip().rstrip("/")
+        if url and not re.match(r"^https?://[A-Za-z0-9.-]+(:\d+)?$", url):
+            raise HTTPException(400, "invalid_url")
+        set_meta(con, "site_public_url", url)
     if data.leaderboards is not None:
         set_meta(con, "site_leaderboards", "1" if data.leaderboards else "0")
     if data.default_lang in ("id", "en"):
@@ -156,4 +168,55 @@ def update_theme(theme_id: int, data: ThemeIn, admin=Depends(require_admin), con
 @router.delete("/admin/themes/{theme_id}")
 def delete_theme(theme_id: int, admin=Depends(require_admin), con=Depends(get_db, scope="function")):
     con.execute("DELETE FROM themes WHERE id=?", (theme_id,))
+    return {"ok": True}
+
+
+# ------------------------------------------------------------------ sign-up invites
+class InviteIn(BaseModel):
+    note: str = ""
+    max_uses: int = 1
+    expires_days: int | None = 7
+
+
+@router.get("/admin/invites")
+def list_invites(admin=Depends(require_admin), con=Depends(get_db, scope="function")):
+    rows = rows_to_list(con.execute(
+        "SELECT i.*, u.display_name AS created_by_name FROM signup_invites i LEFT JOIN users u ON u.id=i.created_by "
+        "ORDER BY i.id DESC LIMIT 200"))
+    t = now()
+    for r in rows:
+        r["used_by"] = [x[0] for x in con.execute(
+            "SELECT COALESCE(u.display_name, u.username) FROM invite_redemptions r JOIN users u ON u.id=r.user_id "
+            "WHERE r.invite_id=? ORDER BY r.redeemed_at", (r["id"],))]
+        r["status"] = ("revoked" if r["revoked"] else "used" if r["uses"] >= r["max_uses"]
+                       else "expired" if r["expires_at"] and r["expires_at"] < t else "active")
+    return rows
+
+
+@router.post("/admin/invites")
+def create_invite(data: InviteIn, admin=Depends(require_admin), con=Depends(get_db, scope="function")):
+    import secrets
+    from .auth_routes import INVITE_ALPHABET
+    for _ in range(10):
+        raw = "".join(secrets.choice(INVITE_ALPHABET) for _ in range(8))
+        code = f"{raw[:4]}-{raw[4:]}"
+        if not con.execute("SELECT 1 FROM signup_invites WHERE code=?", (code,)).fetchone():
+            break
+    max_uses = max(1, min(500, int(data.max_uses or 1)))
+    expires = now() + int(data.expires_days) * 86400 if data.expires_days else None
+    iid = con.execute(
+        "INSERT INTO signup_invites(code, note, created_by, created_at, expires_at, max_uses) VALUES (?,?,?,?,?,?)",
+        (code, (data.note or "").strip()[:80], admin["id"], now(), expires, max_uses)).lastrowid
+    return {"id": iid, "code": code}
+
+
+@router.delete("/admin/invites/{invite_id}")
+def revoke_invite(invite_id: int, admin=Depends(require_admin), con=Depends(get_db, scope="function")):
+    used = con.execute("SELECT uses FROM signup_invites WHERE id=?", (invite_id,)).fetchone()
+    if not used:
+        raise HTTPException(404, "not_found")
+    if used["uses"] == 0:
+        con.execute("DELETE FROM signup_invites WHERE id=?", (invite_id,))
+    else:
+        con.execute("UPDATE signup_invites SET revoked=1 WHERE id=?", (invite_id,))
     return {"ok": True}

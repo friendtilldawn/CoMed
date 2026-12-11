@@ -12,7 +12,7 @@ MEDIA_DIR = os.path.join(DATA_DIR, "media")
 FILES_DIR = os.path.join(DATA_DIR, "files")
 TMP_DIR = os.path.join(DATA_DIR, "tmp")
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
@@ -55,7 +55,7 @@ CREATE TABLE IF NOT EXISTS course_members (
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   course_id INTEGER NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
   joined_at INTEGER,
-  share_progress INTEGER NOT NULL DEFAULT 0,
+  share_progress INTEGER NOT NULL DEFAULT 1,
   PRIMARY KEY (user_id, course_id)
 );
 CREATE INDEX IF NOT EXISTS idx_members_course ON course_members(course_id);
@@ -218,6 +218,55 @@ CREATE TABLE IF NOT EXISTS rotations (
   created_at INTEGER
 );
 
+CREATE TABLE IF NOT EXISTS signup_invites (
+  id INTEGER PRIMARY KEY,
+  code TEXT UNIQUE NOT NULL,
+  note TEXT NOT NULL DEFAULT '',
+  created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at INTEGER,
+  expires_at INTEGER,
+  max_uses INTEGER NOT NULL DEFAULT 1,
+  uses INTEGER NOT NULL DEFAULT 0,
+  revoked INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS invite_redemptions (
+  invite_id INTEGER NOT NULL REFERENCES signup_invites(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  redeemed_at INTEGER,
+  PRIMARY KEY (invite_id, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS friendships (
+  requester_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  addressee_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  status TEXT NOT NULL DEFAULT 'pending',
+  created_at INTEGER,
+  responded_at INTEGER,
+  PRIMARY KEY (requester_id, addressee_id)
+);
+
+CREATE TABLE IF NOT EXISTS blocks (
+  blocker_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  blocked_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at INTEGER,
+  PRIMARY KEY (blocker_id, blocked_id)
+);
+
+CREATE TABLE IF NOT EXISTS messages (
+  id INTEGER PRIMARY KEY,
+  sender_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  recipient_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  body TEXT NOT NULL DEFAULT '',
+  image TEXT,
+  course_id INTEGER REFERENCES courses(id) ON DELETE SET NULL,
+  created_at INTEGER NOT NULL,
+  read_at INTEGER,
+  deleted INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_messages_pair ON messages(sender_id, recipient_id, id);
+CREATE INDEX IF NOT EXISTS idx_messages_inbox ON messages(recipient_id, read_at);
+
 CREATE VIRTUAL TABLE IF NOT EXISTS search_index USING fts5(
   kind UNINDEXED, ref_id UNINDEXED, title, body,
   tokenize = 'unicode61 remove_diacritics 2'
@@ -278,6 +327,17 @@ def init_db():
     try:
         con.execute("PRAGMA journal_mode = WAL")
         con.executescript(SCHEMA)
+        user_cols = _columns(con, "users")
+        for col, ddl in (
+            ("bio", "TEXT NOT NULL DEFAULT ''"), ("avatar", "TEXT"), ("banner", "TEXT"), ("banner_color", "TEXT"),
+            ("last_seen", "INTEGER"), ("presence", "TEXT"), ("presence_course_id", "INTEGER"),
+            ("status_mode", "TEXT NOT NULL DEFAULT 'auto'"), ("status_visibility", "TEXT NOT NULL DEFAULT 'everyone'"),
+            ("message_privacy", "TEXT NOT NULL DEFAULT 'everyone'"),
+        ):
+            if col not in user_cols:
+                con.execute(f"ALTER TABLE users ADD COLUMN {col} {ddl}")
+        if "deleted" not in _columns(con, "messages"):
+            con.execute("ALTER TABLE messages ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0")
         if "course_id" not in _columns(con, "systems"):
             con.execute("ALTER TABLE systems ADD COLUMN course_id INTEGER REFERENCES courses(id) ON DELETE CASCADE")
         con.execute("CREATE INDEX IF NOT EXISTS idx_systems_course ON systems(course_id, position)")
@@ -287,6 +347,12 @@ def init_db():
             _migrate_v2(con)
         if version < 3 and get_meta(con, "site_site_name") == "MedStudy":
             set_meta(con, "site_site_name", "CoMed")  # app renamed
+        if version < 4:
+            # Leaderboards become opt-out: everyone shares unless they turn it off.
+            con.execute("UPDATE course_members SET share_progress=1")
+            # Sign-up becomes invite-only by default now that the app is on a public domain.
+            if get_meta(con, "site_registration") is None:
+                set_meta(con, "site_registration", "closed" if get_meta(con, "site_allow_registration") == "0" else "invite")
         set_meta(con, "schema_version", SCHEMA_VERSION)
         con.commit()
     finally:

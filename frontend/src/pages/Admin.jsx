@@ -28,6 +28,7 @@ export default function Admin() {
   const tabs = [
     { id: 'overview', label: t('adm_overview'), icon: 'chart' },
     { id: 'users', label: t('users'), icon: 'users' },
+    { id: 'invites', label: t('adm_invites'), icon: 'ticket' },
     { id: 'courses', label: t('adm_courses'), icon: 'grid' },
     { id: 'themes', label: t('adm_themes'), icon: 'palette' },
     { id: 'site', label: t('adm_site'), icon: 'settings' },
@@ -41,6 +42,7 @@ export default function Admin() {
       <div className="tab-panel">
         {tab === 'overview' && <Overview />}
         {tab === 'users' && <UsersAdmin />}
+        {tab === 'invites' && <InvitesAdmin />}
         {tab === 'courses' && <CoursesAdmin />}
         {tab === 'themes' && <ThemesAdmin />}
         {tab === 'site' && <SiteAdmin />}
@@ -383,10 +385,26 @@ function SiteAdmin() {
       <Field label={t('site_name')} hint={t('site_name_hint')}>
         <input key={s.site_name} defaultValue={s.site_name} maxLength={40} onBlur={(e) => e.target.value !== s.site_name && patch({ site_name: e.target.value })} />
       </Field>
-      <label className="toggle-row">
-        <span><span className="toggle-label">{t('allow_registration')}</span><span className="field-hint">{t('allow_registration_hint')}</span></span>
-        <input type="checkbox" role="switch" checked={s.allow_registration} onChange={(e) => patch({ allow_registration: e.target.checked })} />
-      </label>
+      <Field label={t('registration_mode')} hint={t('registration_mode_hint')}>
+        <div className="segmented reg-mode" role="radiogroup">
+          {['invite', 'open', 'closed'].map((m) => (
+            <button key={m} type="button" role="radio" aria-checked={s.registration === m} className={s.registration === m ? 'on' : ''} onClick={() => patch({ registration: m })}>
+              {t('reg_' + m)}
+            </button>
+          ))}
+        </div>
+      </Field>
+      <Field label={t('public_url')} hint={t('public_url_hint')}>
+        <input key={s.public_url} defaultValue={s.public_url} placeholder="https://study.friendtilldawn.com" inputMode="url" autoCapitalize="none" spellCheck={false}
+          onBlur={(e) => e.target.value.trim().replace(/\/$/, '') !== s.public_url && patch({ public_url: e.target.value })} />
+      </Field>
+      <Field label={t('default_theme')} hint={t('default_theme_hint')}>
+        <select value={s.default_theme} onChange={(e) => patch({ default_theme: e.target.value })}>
+          <option value="light">{t('theme_light')}</option>
+          <option value="dark">{t('theme_dark')}</option>
+          <option value="auto">{t('theme_auto')}</option>
+        </select>
+      </Field>
       <label className="toggle-row">
         <span><span className="toggle-label">{t('enable_leaderboards')}</span><span className="field-hint">{t('enable_leaderboards_hint')}</span></span>
         <input type="checkbox" role="switch" checked={s.leaderboards} onChange={(e) => patch({ leaderboards: e.target.checked })} />
@@ -397,6 +415,133 @@ function SiteAdmin() {
           <option value="en">English</option>
         </select>
       </Field>
+    </div>
+  )
+}
+
+// ------------------------------------------------------------------ sign-up invites
+export function inviteLink(code, site) {
+  const base = (site?.public_url || window.location.origin).replace(/\/$/, '')
+  return `${base}/join/${code}`
+}
+
+function InvitesAdmin() {
+  const { t, lang, errorText } = useT()
+  const { site } = useAuth()
+  const toast = useToast()
+  const list = useLoad(() => api.get('/api/admin/invites'), [])
+  const [f, setF] = useState({ note: '', max_uses: 1, expires_days: 7 })
+  const [fresh, setFresh] = useState(null)
+  const [busy, setBusy] = useState(false)
+
+  const create = async (e) => {
+    e.preventDefault()
+    setBusy(true)
+    try {
+      const r = await api.post('/api/admin/invites', { ...f, expires_days: f.expires_days || null })
+      setFresh(r.code)
+      setF((x) => ({ ...x, note: '' }))
+      list.reload()
+    } catch (err) {
+      toast(errorText(err), 'error')
+    } finally {
+      setBusy(false)
+    }
+  }
+  const copy = async (text) => {
+    try {
+      await navigator.clipboard.writeText(text)
+      toast(t('copied'))
+    } catch {
+      window.prompt(t('copy_this'), text)
+    }
+  }
+  const waText = (code) => t('invite_wa_text', { site: site?.site_name || 'CoMed', link: inviteLink(code, site), code })
+  const revoke = async (inv) => {
+    try {
+      await api.del(`/api/admin/invites/${inv.id}`)
+      list.reload()
+    } catch (err) {
+      toast(errorText(err), 'error')
+    }
+  }
+  const regMode = site?.registration
+
+  return (
+    <div className="stack">
+      {regMode !== 'invite' && (
+        <p className="notice">{regMode === 'open' ? t('invites_mode_open') : t('invites_mode_closed')}</p>
+      )}
+      <form className="panel invite-form" onSubmit={create}>
+        <h2 className="panel-title"><Icon name="ticket" size={20} /> {t('new_invite')}</h2>
+        <div className="invite-grid">
+          <Field label={t('invite_note')} hint={t('invite_note_hint')}>
+            <input value={f.note} maxLength={80} onChange={(e) => setF({ ...f, note: e.target.value })} placeholder={t('invite_note_ph')} />
+          </Field>
+          <Field label={t('invite_uses')}>
+            <select value={f.max_uses} onChange={(e) => setF({ ...f, max_uses: Number(e.target.value) })}>
+              {[1, 5, 10, 25, 50].map((n) => <option key={n} value={n}>{n === 1 ? t('invite_single_use') : t('invite_n_uses', { n })}</option>)}
+            </select>
+          </Field>
+          <Field label={t('invite_expires')}>
+            <select value={f.expires_days} onChange={(e) => setF({ ...f, expires_days: Number(e.target.value) })}>
+              {[1, 7, 30].map((d) => <option key={d} value={d}>{t('invite_in_days', { d })}</option>)}
+              <option value={0}>{t('invite_never')}</option>
+            </select>
+          </Field>
+        </div>
+        <button className="btn btn-primary" disabled={busy}><Icon name="plus" size={18} /> {t('generate_invite')}</button>
+        {fresh && (
+          <div className="invite-fresh" role="status">
+            <span className="invite-code">{fresh}</span>
+            <code className="invite-link">{inviteLink(fresh, site)}</code>
+            <div className="row-actions">
+              <button type="button" className="btn btn-small" onClick={() => copy(inviteLink(fresh, site))}><Icon name="link" size={16} /> {t('copy_link')}</button>
+              <button type="button" className="btn btn-small btn-ghost" onClick={() => copy(fresh)}><Icon name="copy" size={16} /> {t('copy_code')}</button>
+              <a className="btn btn-small btn-ghost" href={`https://wa.me/?text=${encodeURIComponent(waText(fresh))}`} target="_blank" rel="noreferrer"><Icon name="share" size={16} /> WhatsApp</a>
+            </div>
+          </div>
+        )}
+      </form>
+
+      <div className="panel">
+        <h2 className="panel-title">{t('invites')}</h2>
+        {list.loading && !list.data ? <Spinner /> : list.error ? <ErrorBox error={list.error} onRetry={list.reload} /> : !list.data.length ? (
+          <Empty icon="ticket" title={t('no_invites')} />
+        ) : (
+          <div className="table-card">
+            <table className="data-table invites-table">
+              <thead>
+                <tr><th>{t('invite_code')}</th><th>{t('invite_note')}</th><th>{t('status')}</th><th>{t('invite_used_by')}</th><th>{t('invite_expires')}</th><th /></tr>
+              </thead>
+              <tbody>
+                {list.data.map((inv) => (
+                  <tr key={inv.id} className={inv.status !== 'active' ? 'dim' : ''}>
+                    <td><span className="invite-code sm">{inv.code}</span></td>
+                    <td>{inv.note || <span className="muted">—</span>}</td>
+                    <td><span className={`pill inv-${inv.status}`}>{t('inv_' + inv.status)}</span> <span className="small muted">{inv.uses}/{inv.max_uses}</span></td>
+                    <td className="small">{inv.used_by.length ? inv.used_by.join(', ') : <span className="muted">—</span>}</td>
+                    <td className="small">{inv.expires_at ? when(inv.expires_at, lang) : t('invite_never')}</td>
+                    <td className="row-actions nowrap">
+                      {inv.status === 'active' && (
+                        <>
+                          <button className="icon-btn" title={t('copy_link')} aria-label={t('copy_link')} onClick={() => copy(inviteLink(inv.code, site))}><Icon name="link" size={18} /></button>
+                          <a className="icon-btn" title="WhatsApp" aria-label="WhatsApp" href={`https://wa.me/?text=${encodeURIComponent(waText(inv.code))}`} target="_blank" rel="noreferrer"><Icon name="share" size={18} /></a>
+                        </>
+                      )}
+                      {inv.status !== 'revoked' && (
+                        <ConfirmButton className="btn btn-small btn-ghost btn-danger" confirmText={inv.uses ? t('confirm_revoke') : t('confirm_delete')} onConfirm={() => revoke(inv)}>
+                          <Icon name="x" size={16} /> {inv.uses ? t('revoke') : t('delete')}
+                        </ConfirmButton>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
     </div>
   )
 }

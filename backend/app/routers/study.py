@@ -38,7 +38,7 @@ def _ordered_system_ids(con, user, first_system=None):
 def _ensure_member(con, user, course):
     """Starting to study a public/featured course joins it automatically."""
     if not is_member(con, user, course["id"]):
-        enroll(con, user["id"], course["id"])
+        enroll(con, user["id"], course["id"], share=user_settings(user).get("share_progress_default", True))
 
 router = APIRouter(prefix="/api")
 
@@ -163,7 +163,9 @@ def learn_queue(topic_id: int | None = None, system_id: int | None = None, cours
 # ================================================================= review (spaced repetition)
 @router.get("/study/review")
 def review_queue(topic_id: int | None = None, system_id: int | None = None, course_id: int | None = None,
-                 limit: int = 200, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
+                 ahead: int | None = None, limit: int = 200, user=Depends(get_current_user),
+                 con=Depends(get_db, scope="function")):
+    """ahead=N reviews cards due within the next N days early ("review ahead"), soonest first."""
     settings = user_settings(user)
     where, args = "1=1", []
     if topic_id:
@@ -180,6 +182,18 @@ def review_queue(topic_id: int | None = None, system_id: int | None = None, cour
             f"JOIN card_progress p ON p.card_id=c.id AND p.user_id=? "
             f"JOIN course_members m ON m.course_id=s.course_id AND m.user_id=p.user_id "
             f"WHERE {where} AND p.state IN ('learning','review','relearning') AND p.suspended=0")
+    ahead_counts = {d: con.execute(f"SELECT COUNT(*) {base} AND p.due > ? AND p.due <= ?",
+                                   [user["id"], *args, t_now, t_now + d * 86400]).fetchone()[0] for d in (1, 3, 7)}
+    if ahead:
+        days = max(1, min(30, int(ahead)))
+        rows = con.execute(
+            f"SELECT {CARD_COLS}, {PROG_COLS} {base} AND p.due > ? AND p.due <= ? ORDER BY p.due LIMIT ?",
+            [user["id"], *args, t_now, t_now + days * 86400, max(1, min(200, limit))],
+        ).fetchall()
+        return {
+            "cards": _with_intervals(settings, rows, _editable_courses(con, user)),
+            "total_due": len(rows), "ahead": days, "ahead_counts": ahead_counts, "next_learning_in": None,
+        }
     rows = con.execute(
         f"SELECT {CARD_COLS}, {PROG_COLS} {base} AND p.due <= ? "
         f"ORDER BY CASE p.state WHEN 'review' THEN 1 ELSE 0 END, p.due LIMIT ?",
@@ -197,6 +211,7 @@ def review_queue(topic_id: int | None = None, system_id: int | None = None, cour
         "cards": _with_intervals(settings, learning + reviews, _editable_courses(con, user)),
         "total_due": total_due,
         "next_learning_in": (upcoming - t_now) if upcoming else None,
+        "ahead_counts": ahead_counts,
     }
 
 
@@ -235,7 +250,7 @@ def answer(data: ReviewIn, user=Depends(get_current_user), con=Depends(get_db, s
     con.execute(
         "INSERT INTO review_log(user_id, card_id, rating, mode, reviewed_at, elapsed_ms, was_new, state_before, prev) "
         "VALUES (?,?,?,?,?,?,?,?,?)",
-        (user["id"], data.card_id, data.rating, data.mode if data.mode in ("learn", "review") else "review", now(),
+        (user["id"], data.card_id, data.rating, data.mode if data.mode in ("learn", "review", "ahead") else "review", now(),
          data.elapsed_ms, int(was_new), prog["state"] if prog else "new", dumps(dict(prog)) if prog else None),
     )
     new_prog = con.execute("SELECT * FROM card_progress WHERE user_id=? AND card_id=?", (user["id"], data.card_id)).fetchone()
@@ -251,7 +266,7 @@ def answer(data: ReviewIn, user=Depends(get_current_user), con=Depends(get_db, s
 @router.post("/study/undo")
 def undo(user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     log = con.execute(
-        "SELECT * FROM review_log WHERE user_id=? AND mode IN ('learn','review') AND reviewed_at > ? ORDER BY id DESC LIMIT 1",
+        "SELECT * FROM review_log WHERE user_id=? AND mode IN ('learn','review','ahead') AND reviewed_at > ? ORDER BY id DESC LIMIT 1",
         (user["id"], now() - 3600),
     ).fetchone()
     if not log:
@@ -449,6 +464,9 @@ def dashboard(user=Depends(get_current_user), con=Depends(get_db, scope="functio
             break
 
     flagged = con.execute("SELECT COUNT(*) FROM card_progress WHERE user_id=? AND flagged=1 AND " + JOINED_CARDS, (uid,)).fetchone()[0]
+    ahead_7 = con.execute(
+        "SELECT COUNT(*) FROM card_progress WHERE user_id=? AND state IN ('learning','review','relearning') AND suspended=0 "
+        "AND due>? AND due<=? AND " + JOINED_CARDS, (uid, t_now, t_now + 7 * 86400)).fetchone()[0]
     from .content import active_course_id
     acid = active_course_id(con, user)
     course = row_to_dict(con.execute("SELECT id, title, icon, color FROM courses WHERE id=?", (acid,)).fetchone()) if acid else None
@@ -465,6 +483,7 @@ def dashboard(user=Depends(get_current_user), con=Depends(get_db, scope="functio
         "rotation": rot,
         "continue": cont,
         "flagged": flagged,
+        "ahead_7": ahead_7,
         "course": course,
         "week": [{"date": (date.fromisoformat(today_date(settings)) - timedelta(days=i)).isoformat(),
                   "count": activity.get((date.fromisoformat(today_date(settings)) - timedelta(days=i)).isoformat(), 0)}

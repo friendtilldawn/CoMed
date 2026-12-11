@@ -107,7 +107,7 @@ def joined_sql(alias="s") -> str:
     return f"{alias}.course_id IN (SELECT course_id FROM course_members WHERE user_id = :uid)"
 
 
-def enroll(con, user_id, course_id, share=None):
+def enroll(con, user_id, course_id, share=True):
     from .db import now
     con.execute("INSERT OR IGNORE INTO course_members(user_id, course_id, joined_at, share_progress) VALUES (?,?,?,?)",
                 (user_id, course_id, now(), int(bool(share))))

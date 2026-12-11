@@ -12,6 +12,9 @@ import SystemPage from './pages/SystemPage'
 import Admin from './pages/Admin'
 import { CoursePage, Discover, LearnRedirect } from './pages/Courses'
 import TopicPage from './pages/TopicPage'
+import { People, Profile } from './pages/People'
+import Messages from './pages/Messages'
+import { PresenceProvider } from './components/Social'
 
 function Gate() {
   const { loading, needsSetup, user } = useAuth()
@@ -20,6 +23,7 @@ function Gate() {
   if (needsSetup) return <AuthPage setup />
   if (!user) return <AuthPage />
   return (
+    <PresenceProvider>
     <Routes>
       <Route path="/study/learn" element={<LearnSession />} />
       <Route path="/study/review" element={<ReviewSession />} />
@@ -41,9 +45,14 @@ function Gate() {
         <Route path="stats" element={<Stats />} />
         <Route path="import" element={<ImportPage />} />
         <Route path="settings" element={<Settings />} />
+        <Route path="people" element={<People />} />
+        <Route path="people/:id" element={<Profile />} />
+        <Route path="messages" element={<Messages />} />
+        <Route path="messages/:id" element={<Messages />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Route>
     </Routes>
+    </PresenceProvider>
   )
 }
 

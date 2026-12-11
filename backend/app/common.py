@@ -62,14 +62,14 @@ DEFAULT_SETTINGS = {
     "lock_progression": True,
     "physiology_last": True,
     "shuffle_quiz": True,
-    "theme": "auto",
+    "theme": "light",
     "timezone": os.environ.get("TZ", "Asia/Jakarta") or "Asia/Jakarta",
     "day_start_hour": 4,
     "daily_goal": 50,
     "active_course_id": 0,
     "accent": "teal",  # preset accent colour for the default theme
     "custom_theme_id": 0,  # admin-made theme (0 = built-in)
-    "share_progress_default": False,  # opt in to leaderboards when joining new courses
+    "share_progress_default": True,  # leaderboards are opt-out
 }
 
 
@@ -206,6 +206,9 @@ def public_user(user) -> dict:
         "can_edit": bool(user["can_edit"] or user["is_admin"]),
         "lang": user["lang"],
         "settings": user_settings(user),
+        "avatar": user["avatar"], "banner": user["banner"], "banner_color": user["banner_color"] or "teal",
+        "bio": user["bio"] or "", "status_mode": user["status_mode"] or "auto",
+        "status_visibility": user["status_visibility"] or "everyone", "message_privacy": user["message_privacy"] or "everyone",
     }
 
 

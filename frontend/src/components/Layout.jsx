@@ -3,6 +3,9 @@ import { Link, NavLink, Outlet, useLocation } from 'react-router-dom'
 import { api } from '../api'
 import { useAuth, useT } from '../context'
 import Icon from './Icon'
+import { Avatar, useSocialCounts } from './Social'
+
+const statusFromMode = (m) => (m === 'dnd' ? 'dnd' : m === 'invisible' ? 'offline' : 'online')
 
 function useDueCount() {
   const loc = useLocation()
@@ -63,13 +66,23 @@ export default function Layout() {
     window.scrollTo(0, 0)
   }, [loc.pathname])
 
+  const { unread, requests } = useSocialCounts()
   const learnActive = /^\/(learn|courses|systems|topics|notes)/.test(loc.pathname)
+  const socialActive = /^\/(people|messages)/.test(loc.pathname)
   const main = [
     { to: '/', icon: 'home', label: t('nav_home'), end: true },
     { to: '/learn', icon: 'grid', label: t('nav_learn'), active: learnActive },
     { to: '/study/review', icon: 'repeat', label: t('nav_review'), badge: due },
     { to: '/discover', icon: 'compass', label: t('nav_discover') },
   ]
+  const social = [
+    { to: '/people', icon: 'users', label: t('nav_social'), badge: requests, social: true },
+    { to: '/messages', icon: 'chat', label: t('nav_messages'), badge: unread, social: true },
+  ]
+  // Phones: Discover moves to the top bar so Socials fits in the bottom bar.
+  const bottom = [main[0], main[1], main[2],
+    { to: '/people', icon: 'users', label: t('nav_social'), badge: unread + requests, active: socialActive },
+    { to: '/settings', icon: 'settings', label: t('nav_me') }]
   const extra = [
     { to: '/library', icon: 'library', label: t('nav_library') },
     { to: '/search', icon: 'search', label: t('nav_search') },
@@ -87,7 +100,7 @@ export default function Layout() {
           <Brand />
         </Link>
         <nav className="side-nav">
-          {[...main, ...extra].map((n) => (
+          {[...main, ...social, ...extra].map((n) => (
             <NavLink key={n.to} to={n.to} end={n.end} className={cls('side-link', n)}>
               <Icon name={n.icon} />
               <span>{n.label}</span>
@@ -100,7 +113,10 @@ export default function Layout() {
             <button className={lang === 'id' ? 'on' : ''} onClick={() => setLang('id')}>ID</button>
             <button className={lang === 'en' ? 'on' : ''} onClick={() => setLang('en')}>EN</button>
           </div>
-          <span className="sidebar-user">{user?.display_name}</span>
+          <Link to={`/people/${user?.id}`} className="sidebar-user">
+            <Avatar user={user} size={30} status={statusFromMode(user?.status_mode)} />
+            <span>{user?.display_name}</span>
+          </Link>
         </div>
       </aside>
 
@@ -112,6 +128,13 @@ export default function Layout() {
           <button className="lang-mini" onClick={() => setLang(lang === 'id' ? 'en' : 'id')} aria-label={t('language')}>
             {lang === 'id' ? 'ID' : 'EN'}
           </button>
+          <Link to="/discover" className="icon-btn" aria-label={t('nav_discover')}>
+            <Icon name="compass" />
+          </Link>
+          <Link to="/messages" className="icon-btn topbar-msg" aria-label={t('nav_messages')}>
+            <Icon name="chat" />
+            {unread > 0 && <span className="badge badge-dot">{unread > 99 ? '99+' : unread}</span>}
+          </Link>
           <Link to="/search" className="icon-btn" aria-label={t('nav_search')}>
             <Icon name="search" />
           </Link>
@@ -123,7 +146,7 @@ export default function Layout() {
       </main>
 
       <nav className="bottom-nav">
-        {[...main, { to: '/settings', icon: 'settings', label: t('nav_me') }].map((n) => (
+        {bottom.map((n) => (
           <NavLink key={n.to} to={n.to} end={n.end} className={cls('bottom-link', n)}>
             <span className="bottom-icon">
               <Icon name={n.icon} size={22} />

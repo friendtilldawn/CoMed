@@ -139,8 +139,11 @@ def update_course(course_id: int, data: CourseIn, user=Depends(get_current_user)
             raise HTTPException(403, "forbidden")
         con.execute("UPDATE courses SET auto_enroll=? WHERE id=?", (int(data.auto_enroll), course_id))
         if data.auto_enroll:
-            con.execute("INSERT OR IGNORE INTO course_members(user_id, course_id, joined_at) SELECT id, ?, ? FROM users",
-                        (course_id, now()))
+            # Respect each person's "share my progress" default (on unless they turned it off).
+            con.execute(
+                "INSERT OR IGNORE INTO course_members(user_id, course_id, joined_at, share_progress) "
+                "SELECT id, ?, ?, CASE WHEN json_valid(settings) AND json_extract(settings, '$.share_progress_default') = 0 "
+                "THEN 0 ELSE 1 END FROM users", (course_id, now()))
     con.execute("UPDATE courses SET updated_at=? WHERE id=?", (now(), course_id))
     return {"ok": True}
 
@@ -270,7 +273,7 @@ def leaderboard(course_id: int, period: str = "week", user=Depends(get_current_u
     settings = user_settings(user)
     since = _week_start_ts(settings) if period == "week" else 0
     members = con.execute(
-        "SELECT m.user_id, m.share_progress, u.display_name, u.username FROM course_members m JOIN users u ON u.id=m.user_id "
+        "SELECT m.user_id, m.share_progress, u.display_name, u.username, u.avatar FROM course_members m JOIN users u ON u.id=m.user_id "
         "WHERE m.course_id=?", (course_id,)).fetchall()
     visible = [m for m in members if m["share_progress"] or m["user_id"] == user["id"]]
     ids = [m["user_id"] for m in visible]
@@ -312,7 +315,7 @@ def leaderboard(course_id: int, period: str = "week", user=Depends(get_current_u
         x, answers = xp.get(uid, (0, 0))
         learned, mature = prog.get(uid, (0, 0))
         rows.append({
-            "user_id": uid, "name": m["display_name"] or m["username"], "xp": int(x), "answers": answers,
+            "user_id": uid, "name": m["display_name"] or m["username"], "avatar": m["avatar"], "xp": int(x), "answers": answers,
             "learned": int(learned), "mature": int(mature), "streak": streak(days[uid]),
             "is_me": uid == user["id"], "shared": bool(m["share_progress"]),
         })

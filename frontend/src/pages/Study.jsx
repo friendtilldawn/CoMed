@@ -358,14 +358,15 @@ export function ReviewSession() {
   const [initialTotal, setInitialTotal] = useState(0)
   const shownAt = useRef(Date.now())
   const exit = () => nav(exitPath(sp))
+  const ahead = Number(sp.get('ahead')) || 0
 
   const load = useCallback(async () => {
     setState({ loading: true })
     try {
-      const d = await api.get('/api/study/review' + qs(scopeParams(sp)))
+      const d = await api.get('/api/study/review' + qs({ ...scopeParams(sp), ahead: sp.get('ahead') || undefined }))
       setQueue(d.cards)
       setInitialTotal(d.cards.length)
-      setState({ loading: false, nextIn: d.next_learning_in, total: d.total_due })
+      setState({ loading: false, nextIn: d.next_learning_in, total: d.total_due, aheadCounts: d.ahead_counts || {} })
       setRevealed(false)
       shownAt.current = Date.now()
     } catch (e) {
@@ -384,7 +385,7 @@ export function ReviewSession() {
     const card = queue[0]
     const elapsed = Math.min(60000, Date.now() - shownAt.current)
     try {
-      const r = await api.post('/api/study/answer', { card_id: card.id, rating, mode: 'review', elapsed_ms: elapsed })
+      const r = await api.post('/api/study/answer', { card_id: card.id, rating, mode: ahead ? 'ahead' : 'review', elapsed_ms: elapsed })
       if (r.leech) toast(t('leech_warning'), 'warn')
       setStats((s) => ({ done: s.done + 1, again: s.again + (rating === 1 ? 1 : 0), ms: s.ms + elapsed }))
       const rest = queue.slice(1)
@@ -438,6 +439,7 @@ export function ReviewSession() {
             </div>
           )}
           {state.nextIn != null && <p className="muted small">{t('next_learning_in', { t: formatInterval(state.nextIn, lang) })}</p>}
+          <ReviewAhead counts={state.aheadCounts} sp={sp} onPick={() => setStats({ done: 0, again: 0, ms: 0 })} />
           <div className="row-actions center">
             {state.nextIn != null && <button className="btn btn-ghost" onClick={load}>{t('check_again')}</button>}
             {stats.done > 0 && <button className="btn btn-ghost" onClick={undo}><Icon name="undo" size={18} /> {t('undo')}</button>}
@@ -452,7 +454,7 @@ export function ReviewSession() {
 
   return (
     <div className="study">
-      <StudyTop onExit={exit} done={stats.done} total={Math.max(initialTotal, stats.done + queue.length)} label={`${queue.length}`}>
+      <StudyTop onExit={exit} done={stats.done} total={Math.max(initialTotal, stats.done + queue.length)} label={ahead ? `${t('review_ahead_short')} · ${queue.length}` : `${queue.length}`}>
         <button className="icon-btn" onClick={undo} disabled={!stats.done} aria-label={t('undo')} title={`${t('undo')} (U)`}>
           <Icon name="undo" />
         </button>
@@ -462,6 +464,33 @@ export function ReviewSession() {
         <Flashcard card={current} side={revealed ? 'back' : 'front'} phaseLabel={current.state !== 'review' ? t('state_' + current.state) : null} />
       </div>
       {revealed ? <GradeBar card={current} onGrade={grade} /> : <RevealBar onReveal={() => setRevealed(true)} />}
+    </div>
+  )
+}
+
+// Study cards before they're due. Shown when the regular queue is empty.
+function ReviewAhead({ counts, sp, onPick }) {
+  const { t } = useT()
+  const nav = useNavigate()
+  const opts = [1, 3, 7].filter((d) => counts?.[d] > 0)
+  if (!opts.length) return null
+  const go = (d) => {
+    const p = new URLSearchParams(sp)
+    p.set('ahead', String(d))
+    onPick?.()
+    nav(`/study/review?${p.toString()}`, { replace: true })
+  }
+  return (
+    <div className="ahead-box">
+      <p className="ahead-title"><Icon name="clock" size={18} /> {t('review_ahead')}</p>
+      <p className="small muted">{t('review_ahead_hint')}</p>
+      <div className="ahead-opts">
+        {opts.map((d) => (
+          <button key={d} className="btn btn-ghost btn-small" onClick={() => go(d)}>
+            {t('review_ahead_days', { d })} <span className="pill">{counts[d]}</span>
+          </button>
+        ))}
+      </div>
     </div>
   )
 }
