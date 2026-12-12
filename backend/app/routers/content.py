@@ -114,6 +114,10 @@ def get_system(system_id: int, user=Depends(get_current_user), con=Depends(get_d
     s["course"] = {"id": course["id"], "title": course["title"], "icon": course["icon"], "visibility": course["visibility"]}
     s["can_edit"] = can_edit(user, course)
     path = system_path(con, user, system_id)
+    from .social import path_peers
+    peers = path_peers(con, user, course["id"], [t["id"] for t in path])
+    for t in path:
+        t["peers"] = peers.get(t["id"], [])
     s["topics"] = path
     s["notes"] = rows_to_list(con.execute(
         "SELECT id, kind, title, updated_at, LENGTH(body) AS length FROM notes WHERE system_id=? AND topic_id IS NULL "

@@ -6,20 +6,20 @@ A self-hosted study app for clinical rotations (koas). Flashcards with spaced re
 
 The interface switches between **Bahasa Indonesia** and **English**. Notes and cards can stay in Bahasa.
 
-![The Cardiology path on desktop and on a phone](docs/screens/path.png)
+![The Cardiology path with friends' faces on the bubbles, desktop and phone](docs/screens/path.png)
 
 | | |
 |---|---|
 | ![Home on desktop and phone](docs/screens/home.png) | ![A review card with the answer shown, desktop and phone](docs/screens/study.png) |
-| **Home**: what's due, daily goal, streak, rotation countdown | **Review**: answer shown, next interval on every button |
+| **Home**: Kome's nudge, what's due, daily goal, Socials panel | **Review**: answer shown, next interval on every button |
 | ![A topic note on desktop and phone](docs/screens/notes.png) | ![Course leaderboard on desktop and phone](docs/screens/leaderboard.png) |
 | **Notes**: per system and per disease, with callouts | **Leaderboard**: weekly and all-time, per course |
 | ![Socials list with statuses on desktop and phone](docs/screens/people.png) | ![A profile with banner, status and stats](docs/screens/profile.png) |
 | **Socials**: who's studying, online, away or busy | **Profiles**: photo, banner, bio and study stats |
 | ![Messages with a photo and a course invite](docs/screens/messages.png) | ![Admin invites on desktop and phone](docs/screens/invites.png) |
 | **Messages**: text, photos and course invites | **Admin → Invites**: single-use sign-up links |
-| ![The path in night-shift mode, desktop and phone](docs/screens/path-dark.png) | |
-| **Night shift**: the dark theme | |
+| ![The path in night-shift mode, desktop and phone](docs/screens/path-dark.png) | ![Streak celebration and the notification inbox](docs/screens/notifications.png) |
+| **Night shift**: the dark theme | **Streaks and notifications**: Kome celebrates and nags |
 
 ## What's inside
 
@@ -37,6 +37,26 @@ The interface switches between **Bahasa Indonesia** and **English**. Notes and c
 - **Public courses**: a user can share their course. It shows up under *Shared by the community* in **Discover**, where others can join it, but only the owner can edit it. Anyone can also **make their own copy** of a course to edit freely.
 - **Discover** page: featured courses, community courses, your courses, search, plus buttons to create a course or import an .apkg as a new course.
 - **Leaderboards (on by default)**: in each shared course, members show their XP, cards learned, mastery and streak. There's a weekly and an all-time view. XP is 1–3 per answer (by grade), +5 per new card learned, +1 per correct drill answer. Anyone can hide themselves from a course's board (Leaderboard tab) or for every new course they join (Settings → Privacy), and the admin can switch leaderboards off for the whole server.
+
+**Desktop layout**
+- The left menu has five places: **Home, Learn, Review, Discover, Library**. Above them sits your **current course**, which you can switch from a dropdown. Below them, today's goal fills up as you study.
+- Collapse the menu to an icon strip with the button next to the logo (or **Ctrl+\\**). It remembers your choice.
+- The top bar holds **search** (**Ctrl+K**), the **streak flame** (tap it for the last 7 days), the **notification bell**, **messages**, the **Socials panel** toggle (**Ctrl+.**) and your **profile menu** (status, profile, stats, import, settings, admin, language, sign out).
+- The **Socials panel** on the right shows who's studying, online, away or offline, friend requests you can accept in one tap, and recent chats. On wide screens it sits beside the page; on smaller ones it slides over and closes when you click outside it.
+- Phones keep the bottom bar (Home, Learn, Review, Socials, Me), with Discover, notifications, messages and search in the top bar.
+
+**Friends on the path**
+- Each person shows up as a small photo on the corner of the furthest bubble they've quizzed on, so you can see who's ahead and who's catching up. Hover (or tap on a phone) to see their names; tapping a bubble also lists them.
+- It follows the leaderboard setting: people who hide their progress in a course don't appear, and blocked people never do.
+
+**Reminders and streaks (Kome ☄️)**
+- **Kome**, the comet, talks to you on Home and in notifications, in Indonesian or English, with a different line each day: *"Resep hari ini 💊 12 kartu, diminum sekarang."*, *"Code blue! 🚨 Streak 9 hari butuh resusitasi segera."*
+- **Study reminder** at a time you pick (default 19:00) if you haven't studied yet; **streak alert** (default 21:00) when the streak is about to end; **milestones** at 3, 7, 14, 21, 30, 50, 100… days; **friend requests**.
+- Your **first session each day** ends with a flame showing your new streak (with confetti on milestones).
+- Like Duolingo, if you ignore five reminders in a row Kome says so and stops until you study again.
+- Everything also lands in the **bell inbox**, so nothing is lost if notifications are off.
+- **Phone and desktop notifications** need the app's **https address**. Turn them on in Settings → Notifications (or from the bell) on each device. **iPhone/iPad**: open the site in Safari, tap Share → *Add to Home Screen*, open CoMed from the Home Screen, then turn notifications on there (iOS 16.4+). Android, Windows, Mac and Linux work straight from the browser.
+- All the wording lives in `backend/app/notify_copy.py` if you want to change Kome's jokes.
 
 **Socials**
 - **Everyone on the server sees everyone** in the Socials tab. Friends are an extra layer on top: send a request, they accept, and you show up in each other's *Friends* list. You can remove a friend at any time.
@@ -142,6 +162,7 @@ The database upgrades itself on start-up. Three things change for existing serve
 - **Sign-up becomes invite only.** If you'd rather keep it open, set *Who can create an account* to **Anyone** in Admin → Server. If sign-ups were switched off before, they stay off.
 - **Leaderboards are on for everyone** in the courses they've joined. Anyone who wants to stay hidden can turn it off on the course's Leaderboard tab.
 - People who never chose a theme now get **light** instead of following their device. Anyone who picked a mode keeps it.
+- **Reminders are on for everyone** (19:00 study reminder, 21:00 streak alert, in each person's time zone). They show in the bell inbox right away; phone and desktop notifications start once someone turns them on for a device.
 - **Socials** appear for everyone. Nobody is friends with anyone yet, statuses are visible to everyone by default, and anyone can message anyone until they change it in Settings → Socials.
 
 ### Backups
@@ -172,6 +193,7 @@ If a preview doesn't show up:
 | `TZ` | `Asia/Jakarta` | Default time zone for new users (each user can change theirs) |
 | `PUID` / `PGID` | `568` | User the app runs as; 568 is TrueNAS's `apps` user |
 | `PORT` | `8000` | Port inside the container |
+| `COMED_NOTIFY` | `1` | Set to `0` to stop sending reminders and streak alerts from this server |
 
 ---
 
@@ -215,7 +237,10 @@ backend/                FastAPI + SQLite (no external database needed)
   app/perms.py          who can see / edit each course
   app/routers/courses.py  discover, join, copy, share, leaderboard
   app/routers/admin.py  admin overview, courses, server settings, themes, invites
-  app/routers/social.py status, profiles, friends, blocking, messages
+  app/routers/social.py status, profiles, friends, blocking, messages, faces on the path
+  app/routers/notifs.py notification inbox, push subscriptions
+  app/notify.py         reminders/streak scheduler, Web Push sending
+  app/notify_copy.py    everything Kome says (edit freely)
   app/seed.py           systems, topic outline, sample topic
   app/routers/          auth, content, cards, study, import
 frontend/               React (Vite), no UI framework; fonts bundled for offline use
@@ -226,6 +251,10 @@ frontend/               React (Vite), no UI framework; fonts bundled for offline
   src/pages/People.jsx  Socials list, profiles
   src/pages/Messages.jsx conversations and chat
   src/components/Social.jsx avatars, status dots, presence heartbeat
+  src/components/Layout.jsx menu, top bar, bell, profile menu, course switcher
+  src/components/SocialPanel.jsx right-hand Socials panel
+  src/components/Celebrate.jsx Kome, streak celebration
+  public/sw.js          service worker that shows notifications
   src/theme.js          theme engine (accents, custom themes, derived colours)
   src/components/PathView.jsx   the ECG-style system path
 Dockerfile              multi-stage build (Node → Python slim)

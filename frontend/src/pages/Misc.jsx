@@ -83,6 +83,10 @@ export function Search() {
   const [sp, setSp] = useSearchParams()
   const [q, setQ] = useState(sp.get('q') || '')
   const [results, setResults] = useState(null)
+  const urlQ = sp.get('q') || ''
+  useEffect(() => {
+    if (urlQ && urlQ !== q.trim()) setQ(urlQ) // a new search from the top bar
+  }, [urlQ]) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     const term = q.trim()

@@ -4,3 +4,4 @@ python-multipart==0.0.32
 zstandard==0.25.0
 fsrs==6.3.4
 tzdata==2026.6
+pywebpush==2.5.0

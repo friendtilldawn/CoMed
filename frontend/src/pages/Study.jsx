@@ -3,6 +3,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { api, qs } from '../api'
 import CardEditor from '../components/CardEditor'
 import Icon from '../components/Icon'
+import { captureStreak, StreakCelebration } from '../components/Celebrate'
 import { CategoryChip, ErrorBox, Spinner } from '../components/ui'
 import { useAuth, useT, useToast } from '../context'
 import { cardHtml, cardPreview } from '../render'
@@ -197,6 +198,7 @@ export function LearnSession() {
     const card = queue[0]
     try {
       const r = await api.post('/api/study/answer', { card_id: card.id, rating, mode: 'learn', elapsed_ms: Math.min(60000, Date.now() - shownAt.current) })
+      captureStreak(r)
       setResults((m) => ({ ...m, [card.id]: m[card.id] ?? rating }))
       setAnswered((n) => n + 1)
       const rest = queue.slice(1)
@@ -281,6 +283,7 @@ export function LearnSession() {
     const more = Math.max(0, data.remaining_new - cards.length)
     return (
       <div className="study study-center">
+        <StreakCelebration />
         <div className="done-card">
           <span className="done-icon"><Icon name="check" size={34} /></span>
           <h1>{t('batch_done')}</h1>
@@ -386,6 +389,7 @@ export function ReviewSession() {
     const elapsed = Math.min(60000, Date.now() - shownAt.current)
     try {
       const r = await api.post('/api/study/answer', { card_id: card.id, rating, mode: ahead ? 'ahead' : 'review', elapsed_ms: elapsed })
+      captureStreak(r)
       if (r.leech) toast(t('leech_warning'), 'warn')
       setStats((s) => ({ done: s.done + 1, again: s.again + (rating === 1 ? 1 : 0), ms: s.ms + elapsed }))
       const rest = queue.slice(1)
@@ -428,6 +432,7 @@ export function ReviewSession() {
     const acc = stats.done ? Math.round(((stats.done - stats.again) / stats.done) * 100) : null
     return (
       <div className="study study-center">
+        {stats.done > 0 && <StreakCelebration />}
         <div className="done-card">
           <span className="done-icon"><Icon name="check" size={34} /></span>
           <h1>{stats.done ? t('review_done') : t('nothing_due')}</h1>
@@ -539,7 +544,7 @@ export function DrillSession() {
   const current = queue[0]
   const answer = async (correct) => {
     const card = queue[0]
-    api.post('/api/study/drill-log', { card_id: card.id, correct, elapsed_ms: Math.min(60000, Date.now() - shownAt.current) }).catch(() => {})
+    api.post('/api/study/drill-log', { card_id: card.id, correct, elapsed_ms: Math.min(60000, Date.now() - shownAt.current) }).then(captureStreak).catch(() => {})
     setScore((s) => (correct ? { ...s, right: s.right + 1 } : { ...s, wrong: [...s.wrong, card] }))
     const rest = queue.slice(1)
     setQueue(rest)
@@ -595,6 +600,7 @@ export function DrillSession() {
   if (phase === 'done')
     return (
       <div className="study study-center">
+        <StreakCelebration />
         <div className="done-card">
           <span className="done-icon"><Icon name="bolt" size={30} /></span>
           <h1>{t('drill_done')}</h1>

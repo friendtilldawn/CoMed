@@ -7,6 +7,7 @@ from datetime import date, datetime, timedelta
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
+from ..notify import home_nudge, streak_event_after_answer
 from ..common import (
     CATEGORIES, CATEGORY_PRIORITY, day_start_ts, dumps, get_current_user, study_date, today_date, user_settings,
 )
@@ -236,6 +237,8 @@ def answer(data: ReviewIn, user=Depends(get_current_user), con=Depends(get_db, s
     effective_prog = None if was_new else prog
     upd = apply_review(settings, data.card_id, effective_prog, data.rating)
     flagged = int(prog["flagged"]) if prog else 0
+    had_today = bool(con.execute("SELECT 1 FROM review_log WHERE user_id=? AND reviewed_at>=? LIMIT 1",
+                                 (user["id"], day_start_ts(settings))).fetchone())
     if upd["lapses"] >= LEECH_LAPSES:
         flagged = 1
     con.execute(
@@ -260,6 +263,7 @@ def answer(data: ReviewIn, user=Depends(get_current_user), con=Depends(get_db, s
         "due_in": new_prog["due"] - now(),
         "leech": upd["lapses"] >= LEECH_LAPSES,
         "intervals": preview_intervals(settings, data.card_id, new_prog),
+        "streak_event": streak_event_after_answer(con, user, had_today),
     }
 
 
@@ -342,11 +346,13 @@ class DrillLogIn(BaseModel):
 
 @router.post("/study/drill-log")
 def drill_log(data: DrillLogIn, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
+    had_today = bool(con.execute("SELECT 1 FROM review_log WHERE user_id=? AND reviewed_at>=? LIMIT 1",
+                                 (user["id"], day_start_ts(user_settings(user)))).fetchone())
     con.execute(
         "INSERT INTO review_log(user_id, card_id, rating, mode, reviewed_at, elapsed_ms) VALUES (?,?,?,?,?,?)",
         (user["id"], data.card_id, 3 if data.correct else 1, "drill", now(), data.elapsed_ms),
     )
-    return {"ok": True}
+    return {"ok": True, "streak_event": streak_event_after_answer(con, user, had_today)}
 
 
 @router.get("/study/counts")
@@ -355,7 +361,17 @@ def counts(user=Depends(get_current_user), con=Depends(get_db, scope="function")
         "SELECT COUNT(*) FROM card_progress WHERE user_id=? AND state IN ('learning','review','relearning') AND suspended=0 AND due<=? AND " + JOINED_CARDS + "",
         (user["id"], now()),
     ).fetchone()[0]
-    return {"due_now": due}
+    # Small enough to call on every page: feeds the menu badge, the streak flame and the goal bar.
+    settings = user_settings(user)
+    today_n = con.execute("SELECT COUNT(*) FROM review_log WHERE user_id=? AND reviewed_at>=? AND mode!='drill'",
+                          (user["id"], day_start_ts(settings))).fetchone()[0]
+    activity = _activity_days(con, user["id"], settings, now() - 400 * 86400)
+    streak, longest = _streak(set(activity), settings)
+    td = date.fromisoformat(today_date(settings))
+    week = [{"date": (td - timedelta(days=i)).isoformat(), "count": activity.get((td - timedelta(days=i)).isoformat(), 0)}
+            for i in range(6, -1, -1)]
+    return {"due_now": due, "reviews_today": today_n, "daily_goal": int(settings["daily_goal"]), "streak": streak,
+            "longest": longest, "studied_today": today_date(settings) in activity, "week": week}
 
 
 # ================================================================= dashboard
@@ -485,6 +501,8 @@ def dashboard(user=Depends(get_current_user), con=Depends(get_db, scope="functio
         "flagged": flagged,
         "ahead_7": ahead_7,
         "course": course,
+        "nudge": home_nudge(con, user, settings, studied_today=int(today_logs["n"] or 0) > 0,
+                            goal_met=int(today_logs["n"] or 0) >= int(settings["daily_goal"]) > 0, streak=streak),
         "week": [{"date": (date.fromisoformat(today_date(settings)) - timedelta(days=i)).isoformat(),
                   "count": activity.get((date.fromisoformat(today_date(settings)) - timedelta(days=i)).isoformat(), 0)}
                  for i in range(6, -1, -1)],

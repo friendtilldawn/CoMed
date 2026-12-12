@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { api } from '../api'
 import { useT, useToast } from '../context'
 import Icon from './Icon'
+import { Avatar } from './Social'
 import { Modal } from './ui'
 
 const NODE = 68
@@ -114,6 +115,7 @@ export default function PathView({ topics, onChanged, canEdit }) {
                 <Icon name={nodeIcon(item.topic)} size={28} stroke={2.4} />
               </span>
             </button>
+            {item.topic.peers?.length > 0 && <PeerStack peers={item.topic.peers} />}
             <button
               className="path-text"
               onClick={() => setSel(item.topic)}
@@ -133,6 +135,50 @@ export default function PathView({ topics, onChanged, canEdit }) {
         ),
       )}
       <TopicSheet topic={sel} onClose={() => setSel(null)} onChanged={onChanged} nav={nav} canEdit={canEdit} />
+    </div>
+  )
+}
+
+function peerSentence(peers, t) {
+  const names = peers.map((p) => p.display_name)
+  if (names.length === 1) return t('peers_here_1', { a: names[0] })
+  if (names.length === 2) return t('peers_here_2', { a: names[0], b: names[1] })
+  return t('peers_here_n', { a: names[0], b: names[1], n: names.length - 2 })
+}
+
+/** Little faces on the corner of a bubble: who is up to this topic. Hover or tap for names. */
+function PeerStack({ peers }) {
+  const { t } = useT()
+  const [open, setOpen] = useState(false)
+  const ref = useRef(null)
+  useEffect(() => {
+    if (!open) return
+    const close = (e) => ref.current && !ref.current.contains(e.target) && setOpen(false)
+    document.addEventListener('pointerdown', close)
+    return () => document.removeEventListener('pointerdown', close)
+  }, [open])
+  const shown = peers.slice(0, 3)
+  const extra = peers.length - shown.length
+  return (
+    <div className={`peer-stack ${open ? 'open' : ''}`} ref={ref}
+      onPointerEnter={(e) => e.pointerType === 'mouse' && setOpen(true)} onPointerLeave={(e) => e.pointerType === 'mouse' && setOpen(false)}>
+      <button className="peer-faces" onClick={(e) => { e.stopPropagation(); setOpen((o) => !o) }} aria-label={peerSentence(peers, t)} aria-expanded={open}>
+        {shown.map((p) => <Avatar key={p.id} user={p} size={24} />)}
+        {extra > 0 && <span className="peer-more">+{extra}</span>}
+      </button>
+      {open && (
+        <div className="peer-pop" role="tooltip">
+          <p className="peer-pop-title">{t('peers_title')}</p>
+          <ul>
+            {peers.slice(0, 12).map((p) => (
+              <li key={p.id}>
+                <Link to={`/people/${p.id}`}><Avatar user={p} size={26} status={p.status} /> <span>{p.display_name}</span>{p.friend && <Icon name="users" size={12} className="friend-mark" />}</Link>
+              </li>
+            ))}
+          </ul>
+          {peers.length > 12 && <p className="small muted">{t('and_n_more', { n: peers.length - 12 })}</p>}
+        </div>
+      )}
     </div>
   )
 }
@@ -157,6 +203,12 @@ function TopicSheet({ topic, onClose, onChanged, nav, canEdit }) {
         <p className={`sheet-status status-text-${topic.status}`}>
           <Icon name={nodeIcon(topic)} size={16} /> {t('status_' + topic.status)}
         </p>
+        {topic.peers?.length > 0 && (
+          <p className="sheet-peers">
+            <span className="peer-faces">{topic.peers.slice(0, 4).map((p) => <Avatar key={p.id} user={p} size={24} />)}</span>
+            <span className="small">{peerSentence(topic.peers, t)}</span>
+          </p>
+        )}
         {st.total > 0 ? (
           <div className="sheet-stats">
             <div><b>{st.new}</b><span>{t('new_cards')}</span></div>

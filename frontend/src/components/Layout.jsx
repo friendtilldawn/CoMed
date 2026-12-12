@@ -1,23 +1,30 @@
-import { useEffect, useId, useState } from 'react'
-import { Link, NavLink, Outlet, useLocation } from 'react-router-dom'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { api } from '../api'
-import { useAuth, useT } from '../context'
+import { useAuth, useT, useToast } from '../context'
+import { Flame, Kome } from './Celebrate'
 import Icon from './Icon'
-import { Avatar, useSocialCounts } from './Social'
+import { usePopover } from './Popover'
+import { pushBlocker, registerSW, currentSubscription, enablePush } from './push'
+import { Avatar, StatusDot, timeAgo, useSocialCounts } from './Social'
+import SocialPanel from './SocialPanel'
 
 const statusFromMode = (m) => (m === 'dnd' ? 'dnd' : m === 'invisible' ? 'offline' : 'online')
+const store = {
+  get: (k, d) => { try { const v = localStorage.getItem(k); return v === null ? d : v === '1' } catch { return d } },
+  set: (k, v) => { try { localStorage.setItem(k, v ? '1' : '0') } catch {} },
+}
 
-function useDueCount() {
+/** Due count, streak and today's goal for the menu badge, the flame and the goal bar. */
+function useCounts() {
   const loc = useLocation()
-  const [due, setDue] = useState(0)
+  const [c, setC] = useState({ due_now: 0, streak: 0, studied_today: false, reviews_today: 0, daily_goal: 50, week: [] })
   useEffect(() => {
     let alive = true
-    api.get('/api/study/counts').then((r) => alive && setDue(r.due_now)).catch(() => {})
-    return () => {
-      alive = false
-    }
+    api.get('/api/study/counts').then((r) => alive && setC(r)).catch(() => {})
+    return () => { alive = false }
   }, [loc.pathname])
-  return due
+  return c
 }
 
 export function CometLogo({ size = 28 }) {
@@ -57,93 +64,125 @@ export function Brand() {
 }
 
 export default function Layout() {
-  const { t, lang, setLang } = useT()
+  const { t } = useT()
   const { user } = useAuth()
-  const due = useDueCount()
+  const counts = useCounts()
   const loc = useLocation()
+  const { unread, requests, notifications } = useSocialCounts()
+  const [collapsed, setCollapsed] = useState(() => store.get('ms_nav_collapsed', false))
+  const [panel, setPanel] = useState(() => store.get('ms_social_panel', window.innerWidth >= 1440))
+  const searchRef = useRef(null)
+  const nav = useNavigate()
 
+  useEffect(() => { window.scrollTo(0, 0) }, [loc.pathname])
+  useEffect(() => { registerSW() }, [])
+  const toggleNav = useCallback(() => setCollapsed((v) => { store.set('ms_nav_collapsed', !v); return !v }), [])
+  const togglePanel = useCallback(() => setPanel((v) => { store.set('ms_social_panel', !v); return !v }), [])
   useEffect(() => {
-    window.scrollTo(0, 0)
-  }, [loc.pathname])
+    const onKey = (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); searchRef.current?.focus() }
+      if ((e.ctrlKey || e.metaKey) && e.key === '\\') { e.preventDefault(); toggleNav() }
+      if ((e.ctrlKey || e.metaKey) && e.key === '.') { e.preventDefault(); togglePanel() }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [toggleNav, togglePanel])
+  // The full Socials and Messages pages already show everything the panel would.
+  const panelShown = panel && !/^\/(people|messages)/.test(loc.pathname)
 
-  const { unread, requests } = useSocialCounts()
   const learnActive = /^\/(learn|courses|systems|topics|notes)/.test(loc.pathname)
   const socialActive = /^\/(people|messages)/.test(loc.pathname)
   const main = [
     { to: '/', icon: 'home', label: t('nav_home'), end: true },
     { to: '/learn', icon: 'grid', label: t('nav_learn'), active: learnActive },
-    { to: '/study/review', icon: 'repeat', label: t('nav_review'), badge: due },
+    { to: '/study/review', icon: 'repeat', label: t('nav_review'), badge: counts.due_now },
     { to: '/discover', icon: 'compass', label: t('nav_discover') },
-  ]
-  const social = [
-    { to: '/people', icon: 'users', label: t('nav_social'), badge: requests, social: true },
-    { to: '/messages', icon: 'chat', label: t('nav_messages'), badge: unread, social: true },
+    { to: '/library', icon: 'library', label: t('nav_library') },
   ]
   // Phones: Discover moves to the top bar so Socials fits in the bottom bar.
   const bottom = [main[0], main[1], main[2],
     { to: '/people', icon: 'users', label: t('nav_social'), badge: unread + requests, active: socialActive },
     { to: '/settings', icon: 'settings', label: t('nav_me') }]
-  const extra = [
-    { to: '/library', icon: 'library', label: t('nav_library') },
-    { to: '/search', icon: 'search', label: t('nav_search') },
-    { to: '/stats', icon: 'chart', label: t('nav_stats') },
-    { to: '/import', icon: 'upload', label: t('nav_import') },
-    { to: '/settings', icon: 'settings', label: t('nav_settings') },
-  ]
-  if (user?.is_admin) extra.push({ to: '/admin', icon: 'shield', label: t('nav_admin') })
   const cls = (base, n) => ({ isActive }) => `${base} ${isActive || n.active ? 'active' : ''}`
+  const goalPct = Math.min(1, counts.reviews_today / Math.max(1, counts.daily_goal))
 
   return (
-    <div className="shell">
+    <div className={`shell ${collapsed ? 'nav-collapsed' : ''} ${panelShown ? 'panel-open' : ''}`}>
       <aside className="sidebar">
-        <Link to="/" className="sidebar-brand">
-          <Brand />
-        </Link>
+        <div className="sb-top">
+          <Link to="/" className="sidebar-brand" aria-label="CoMed"><Brand /></Link>
+          <button className="icon-btn sb-collapse" onClick={toggleNav} aria-label={collapsed ? t('expand_menu') : t('collapse_menu')}
+            title={`${collapsed ? t('expand_menu') : t('collapse_menu')} (Ctrl+\\)`}>
+            <Icon name="sidebar" size={20} />
+          </button>
+        </div>
+        <CoursePill collapsed={collapsed} />
         <nav className="side-nav">
-          {[...main, ...social, ...extra].map((n) => (
-            <NavLink key={n.to} to={n.to} end={n.end} className={cls('side-link', n)}>
+          {main.map((n) => (
+            <NavLink key={n.to} to={n.to} end={n.end} className={cls('side-link', n)} title={collapsed ? n.label : undefined}>
               <Icon name={n.icon} />
-              <span>{n.label}</span>
+              <span className="side-label">{n.label}</span>
               {n.badge ? <span className="badge">{n.badge > 999 ? '999+' : n.badge}</span> : null}
             </NavLink>
           ))}
         </nav>
-        <div className="sidebar-foot">
-          <div className="lang-toggle" role="group" aria-label={t('language')}>
-            <button className={lang === 'id' ? 'on' : ''} onClick={() => setLang('id')}>ID</button>
-            <button className={lang === 'en' ? 'on' : ''} onClick={() => setLang('en')}>EN</button>
-          </div>
-          <Link to={`/people/${user?.id}`} className="sidebar-user">
-            <Avatar user={user} size={30} status={statusFromMode(user?.status_mode)} />
-            <span>{user?.display_name}</span>
-          </Link>
-        </div>
+        <Link to="/" className="sb-goal" title={t('goal_progress', { n: counts.reviews_today, goal: counts.daily_goal })}>
+          <span className="sb-goal-ring" style={{ '--p': goalPct }}><Icon name="target" size={16} /></span>
+          <span className="sb-goal-text">
+            <b>{t('today_goal')}</b>
+            <span className="small muted">{counts.reviews_today}/{counts.daily_goal} {t('cards_short')}</span>
+            <span className="sb-goal-bar"><i style={{ width: `${goalPct * 100}%` }} /></span>
+          </span>
+        </Link>
       </aside>
 
       <header className="topbar">
-        <Link to="/" aria-label="CoMed">
-          <Brand />
-        </Link>
+        <Link to="/" aria-label="CoMed"><Brand /></Link>
         <div className="topbar-actions">
-          <button className="lang-mini" onClick={() => setLang(lang === 'id' ? 'en' : 'id')} aria-label={t('language')}>
-            {lang === 'id' ? 'ID' : 'EN'}
-          </button>
-          <Link to="/discover" className="icon-btn" aria-label={t('nav_discover')}>
-            <Icon name="compass" />
-          </Link>
+          <Link to="/discover" className="icon-btn" aria-label={t('nav_discover')}><Icon name="compass" /></Link>
+          <NotificationBell count={notifications} />
           <Link to="/messages" className="icon-btn topbar-msg" aria-label={t('nav_messages')}>
             <Icon name="chat" />
             {unread > 0 && <span className="badge badge-dot">{unread > 99 ? '99+' : unread}</span>}
           </Link>
-          <Link to="/search" className="icon-btn" aria-label={t('nav_search')}>
-            <Icon name="search" />
-          </Link>
+          <Link to="/search" className="icon-btn" aria-label={t('nav_search')}><Icon name="search" /></Link>
         </div>
       </header>
 
-      <main className="main">
-        <Outlet />
-      </main>
+      <div className="workspace">
+        <header className="deskbar">
+          <form className="desk-search" role="search" onSubmit={(e) => {
+            e.preventDefault()
+            const q = searchRef.current?.value.trim()
+            if (q) { nav(`/search?q=${encodeURIComponent(q)}`); searchRef.current.blur() }
+          }}>
+            <Icon name="search" size={18} />
+            <input ref={searchRef} type="search" placeholder={t('search_everything')} aria-label={t('nav_search')} />
+            <kbd>Ctrl K</kbd>
+          </form>
+          <div className="desk-actions">
+            <StreakChip counts={counts} />
+            <NotificationBell count={notifications} />
+            <Link to="/messages" className="icon-btn desk-icon" aria-label={t('nav_messages')} title={t('nav_messages')}>
+              <Icon name="chat" />
+              {unread > 0 && <span className="badge badge-dot">{unread > 99 ? '99+' : unread}</span>}
+            </Link>
+            <button className={`icon-btn desk-icon ${panelShown ? 'on' : ''}`} onClick={togglePanel} aria-pressed={panelShown}
+              aria-label={t('toggle_social_panel')} title={`${t('toggle_social_panel')} (Ctrl+.)`}>
+              <Icon name="panelright" />
+              {requests > 0 && <span className="badge badge-dot">{requests}</span>}
+            </button>
+            <AvatarMenu />
+          </div>
+        </header>
+        <main className="main">
+          <Outlet />
+        </main>
+      </div>
+
+      <SocialPanel open={panelShown} onClose={togglePanel} />
+      {panelShown && <div className="panel-scrim" onClick={togglePanel} aria-hidden="true" />}
+
 
       <nav className="bottom-nav">
         {bottom.map((n) => (
@@ -156,6 +195,224 @@ export default function Layout() {
           </NavLink>
         ))}
       </nav>
+    </div>
+  )
+}
+
+// ------------------------------------------------------------------ current course switcher
+function CoursePill({ collapsed }) {
+  const { t, errorText } = useT()
+  const toast = useToast()
+  const nav = useNavigate()
+  const pop = usePopover()
+  const [courses, setCourses] = useState(null)
+  const [active, setActive] = useState(null)
+  const loc = useLocation()
+  useEffect(() => {
+    api.get('/api/courses').then((list) => {
+      setCourses(list)
+      setActive(list.find((c) => c.active) || list[0] || null)
+    }).catch(() => {})
+  }, [loc.pathname])
+  const pick = async (c) => {
+    try {
+      await api.post(`/api/courses/${c.id}/activate`)
+      setActive(c)
+      pop.setOpen(false)
+      nav(`/courses/${c.id}`)
+    } catch (e) {
+      toast(errorText(e), 'error')
+    }
+  }
+  return (
+    <div className="course-pill-wrap" ref={pop.ref}>
+      <button className="course-pill" onClick={pop.toggle} aria-expanded={pop.open} title={collapsed ? active?.title : t('switch_course')}>
+        <span className="course-pill-icon" style={{ background: active?.color || 'var(--brand-soft)' }}>{active?.icon || '📚'}</span>
+        <span className="course-pill-text">
+          <span className="small muted">{t('current_course')}</span>
+          <b>{active?.title || t('pick_a_course')}</b>
+        </span>
+        <Icon name="down" size={16} className="course-pill-chev" />
+      </button>
+      {pop.open && (
+        <div className="popover course-pop" role="menu">
+          <p className="pop-label">{t('your_courses')}</p>
+          {(courses || []).map((c) => (
+            <button key={c.id} role="menuitem" className={`pop-item ${active?.id === c.id ? 'on' : ''}`} onClick={() => pick(c)}>
+              <span className="course-emoji">{c.icon}</span> <span className="pop-item-text">{c.title}</span>
+              {active?.id === c.id && <Icon name="check" size={16} />}
+            </button>
+          ))}
+          <div className="pop-sep" />
+          <Link to="/discover" className="pop-item"><Icon name="compass" size={18} /> {t('find_more_courses')}</Link>
+          <Link to="/import" className="pop-item"><Icon name="upload" size={18} /> {t('create_or_import')}</Link>
+        </div>
+      )}
+    </div>
+  )
+}
+
+// ------------------------------------------------------------------ streak flame
+function StreakChip({ counts }) {
+  const { t, lang } = useT()
+  const pop = usePopover()
+  const lit = counts.studied_today
+  const days = counts.week || []
+  return (
+    <div className="pop-wrap" ref={pop.ref}>
+      <button className={`streak-chip ${lit ? 'lit' : 'unlit'}`} onClick={pop.toggle} aria-expanded={pop.open}
+        title={lit ? t('streak_safe') : t('streak_not_yet')}>
+        <Flame size={22} lit={lit} /> <b>{counts.streak}</b>
+      </button>
+      {pop.open && (
+        <div className="popover streak-pop">
+          <div className="streak-pop-head">
+            <Flame size={54} lit={lit} />
+            <div>
+              <b className="streak-pop-num">{t('n_day_streak', { n: counts.streak })}</b>
+              <span className="small muted">{lit ? t('streak_safe') : counts.streak ? t('streak_at_risk_short') : t('streak_start')}</span>
+            </div>
+          </div>
+          <div className="week-dots">
+            {days.map((d) => (
+              <span key={d.date} className={`week-dot ${d.count ? 'on' : ''}`}>
+                <i>{d.count ? '🔥' : ''}</i>
+                <span>{new Date(d.date + 'T12:00').toLocaleDateString(lang === 'id' ? 'id-ID' : 'en-GB', { weekday: 'narrow' })}</span>
+              </span>
+            ))}
+          </div>
+          {counts.longest > 0 && <p className="small muted">{t('best_streak', { n: counts.longest })}</p>}
+          {!lit && <Link to={counts.due_now ? '/study/review' : '/learn'} className="btn btn-primary btn-small">{t('save_streak_now')}</Link>}
+        </div>
+      )}
+    </div>
+  )
+}
+
+// ------------------------------------------------------------------ notifications
+const KIND_ICON = { reminder_due: '📚', reminder_new: '🌱', reminder_generic: '☄️', streak_risk: '🔥', milestone: '🏆',
+  paused: '😢', friend_request: '👋', friend_accepted: '🤝', test: '🔔' }
+
+function NotificationBell({ count }) {
+  const { t, lang } = useT()
+  const nav = useNavigate()
+  const pop = usePopover()
+  const { refresh } = useSocialCounts()
+  const [data, setData] = useState(null)
+  const [push, setPush] = useState({ on: true, block: null })
+  const toast = useToast()
+  useEffect(() => {
+    if (!pop.open) return
+    api.get('/api/notifications').then((d) => {
+      setData(d)
+      if (d.unread) api.post('/api/notifications/read').then(refresh).catch(() => {})
+    }).catch(() => {})
+    const block = pushBlocker()
+    currentSubscription().then((s) => setPush({ on: !!s, block })).catch(() => setPush({ on: false, block }))
+  }, [pop.open]) // eslint-disable-line react-hooks/exhaustive-deps
+  const turnOn = async () => {
+    try {
+      await enablePush()
+      setPush({ on: true, block: null })
+      toast(t('push_enabled'))
+    } catch (e) {
+      toast(t('push_err_' + (e.message || 'unsupported')), 'error')
+    }
+  }
+  return (
+    <div className="pop-wrap" ref={pop.ref}>
+      <button className="icon-btn desk-icon" onClick={pop.toggle} aria-expanded={pop.open} aria-label={t('notifications')} title={t('notifications')}>
+        <Icon name="bell" />
+        {count > 0 && <span className="badge badge-dot">{count > 99 ? '99+' : count}</span>}
+      </button>
+      {pop.open && (
+        <div className="popover notif-pop">
+          <div className="notif-head">
+            <b>{t('notifications')}</b>
+            <Link to="/settings#notifications" className="small">{t('notification_settings')}</Link>
+          </div>
+          {!push.on && !push.block && (
+            <div className="notif-push">
+              <Kome mood="happy" size={46} />
+              <span className="small">{t('push_pitch')}</span>
+              <button className="btn btn-primary btn-small" onClick={turnOn}>{t('turn_on')}</button>
+            </div>
+          )}
+          {!data ? <p className="notif-empty muted small">…</p> : !data.items.length ? (
+            <div className="notif-empty"><Kome mood="sleepy" size={70} /><span className="small muted">{t('no_notifications')}</span></div>
+          ) : (
+            <ul className="notif-list">
+              {data.items.map((n) => (
+                <li key={n.id}>
+                  <button className={`notif-item ${n.read_at ? '' : 'new'}`} onClick={() => { pop.setOpen(false); nav(n.url || '/') }}>
+                    <span className="notif-emoji" aria-hidden="true">{KIND_ICON[n.kind] || '☄️'}</span>
+                    <span className="notif-text">
+                      <b>{n.title}</b>
+                      <span>{n.body}</span>
+                      <span className="small muted">{timeAgo(n.created_at, lang)}</span>
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
+// ------------------------------------------------------------------ profile menu
+function AvatarMenu() {
+  const { t, lang, setLang, errorText } = useT()
+  const { user, setUser, logout } = useAuth()
+  const toast = useToast()
+  const pop = usePopover()
+  const mode = user?.status_mode || 'auto'
+  const setMode = async (m) => {
+    try {
+      const r = await api.patch('/api/me/social', { status_mode: m })
+      setUser({ ...user, status_mode: r.status_mode })
+      api.post('/api/presence', { state: 'active' }).catch(() => {})
+    } catch (e) {
+      toast(errorText(e), 'error')
+    }
+  }
+  return (
+    <div className="pop-wrap" ref={pop.ref}>
+      <button className="avatar-btn" onClick={pop.toggle} aria-expanded={pop.open} aria-label={t('account_menu')}>
+        <Avatar user={user} size={36} status={statusFromMode(mode)} />
+      </button>
+      {pop.open && (
+        <div className="popover avatar-pop" role="menu">
+          <Link to={`/people/${user.id}`} className="avatar-pop-head">
+            <Avatar user={user} size={44} status={statusFromMode(mode)} />
+            <span><b>{user.display_name}</b><span className="small muted">@{user.username}</span></span>
+          </Link>
+          <div className="status-mini" role="radiogroup" aria-label={t('my_status')}>
+            {[['auto', 'online'], ['dnd', 'dnd'], ['invisible', 'offline']].map(([m, dot]) => (
+              <button key={m} role="radio" aria-checked={mode === m} className={mode === m ? 'on' : ''} onClick={() => setMode(m)}>
+                <StatusDot status={dot} size={9} /> {t('mode_' + m)}
+              </button>
+            ))}
+          </div>
+          <div className="pop-sep" />
+          <Link to={`/people/${user.id}`} className="pop-item" role="menuitem"><Icon name="user" size={18} /> {t('my_profile')}</Link>
+          <Link to="/stats" className="pop-item" role="menuitem"><Icon name="chart" size={18} /> {t('nav_stats')}</Link>
+          <Link to="/import" className="pop-item" role="menuitem"><Icon name="upload" size={18} /> {t('nav_import')}</Link>
+          <Link to="/settings" className="pop-item" role="menuitem"><Icon name="settings" size={18} /> {t('nav_settings')}</Link>
+          {user.is_admin && <Link to="/admin" className="pop-item" role="menuitem"><Icon name="shield" size={18} /> {t('nav_admin')}</Link>}
+          <div className="pop-sep" />
+          <div className="pop-lang">
+            <span className="small muted">{t('language')}</span>
+            <div className="lang-toggle" role="group" aria-label={t('language')}>
+              <button className={lang === 'id' ? 'on' : ''} onClick={() => setLang('id')}>ID</button>
+              <button className={lang === 'en' ? 'on' : ''} onClick={() => setLang('en')}>EN</button>
+            </div>
+          </div>
+          <button className="pop-item danger" role="menuitem" onClick={logout}><Icon name="logout" size={18} /> {t('sign_out')}</button>
+        </div>
+      )}
     </div>
   )
 }

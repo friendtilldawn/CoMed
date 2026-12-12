@@ -1,6 +1,7 @@
 import { Link, useNavigate } from 'react-router-dom'
 import { api } from '../api'
 import Icon from '../components/Icon'
+import { Kome } from '../components/Celebrate'
 import { Bar, ErrorBox, Spinner } from '../components/ui'
 import { useAuth, useLoad, useT } from '../context'
 import { formatDuration, pct, systemName } from '../util'
@@ -33,6 +34,16 @@ export default function Home() {
           <Link to="/discover" className="course-chip"><Icon name="compass" size={14} /> {t('pick_a_course')}</Link>
         )}
       </header>
+
+      {d.nudge && (
+        <section className={`nudge nudge-${d.nudge.kind}`}>
+          <Kome mood={d.nudge.kind === 'goal_met' ? 'party' : d.nudge.kind === 'streak_risk' ? 'worried' : 'happy'} size={92} />
+          <div className="nudge-bubble">
+            <b>{d.nudge.title}</b>
+            <span>{d.nudge.body}</span>
+          </div>
+        </section>
+      )}
 
       <section className={`today ${d.due_now ? 'has-due' : 'clear'}`}>
         <div className="today-main">

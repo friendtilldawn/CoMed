@@ -155,7 +155,8 @@ def _counts(con, uid) -> dict:
     requests = con.execute(
         "SELECT COUNT(*) FROM friendships f WHERE f.addressee_id=? AND f.status='pending' "
         "AND f.requester_id NOT IN (SELECT blocked_id FROM blocks WHERE blocker_id=?)", (uid, uid)).fetchone()[0]
-    return {"unread": unread, "requests": requests}
+    notes = con.execute("SELECT COUNT(*) FROM notifications WHERE user_id=? AND read_at IS NULL", (uid,)).fetchone()[0]
+    return {"unread": unread, "requests": requests, "notifications": notes}
 
 
 @router.post("/presence")
@@ -311,6 +312,13 @@ def profile(uid: int, user=Depends(get_current_user), con=Depends(get_db, scope=
 
 
 # ------------------------------------------------------------------ friends
+def _social_notify(con, to_id, kind, actor, url):
+    from ..notify import notify
+    target = con.execute("SELECT * FROM users WHERE id=?", (to_id,)).fetchone()
+    if target:
+        notify(con, target, kind, url=url, push=bool(user_settings(target).get("notify_social", True)),
+               name=actor["display_name"] or actor["username"])
+
 @router.post("/friends/{uid}")
 def add_friend(uid: int, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     me = user["id"]
@@ -325,10 +333,13 @@ def add_friend(uid: int, user=Depends(get_current_user), con=Depends(get_db, sco
     if rel == "incoming":  # they already asked: adding them back accepts
         con.execute("UPDATE friendships SET status='accepted', responded_at=? WHERE requester_id=? AND addressee_id=?",
                     (now(), uid, me))
+        _social_notify(con, uid, "friend_accepted", user, "/people/%d" % me)
         return {"relation": "friend"}
     if rel == "none":
-        con.execute("INSERT OR IGNORE INTO friendships(requester_id, addressee_id, status, created_at) VALUES (?,?,'pending',?)",
-                    (me, uid, now()))
+        cur = con.execute("INSERT OR IGNORE INTO friendships(requester_id, addressee_id, status, created_at) VALUES (?,?,'pending',?)",
+                          (me, uid, now()))
+        if cur.rowcount:
+            _social_notify(con, uid, "friend_request", user, "/people?tab=requests")
         return {"relation": "outgoing"}
     return {"relation": rel}
 
@@ -339,6 +350,7 @@ def accept_friend(uid: int, user=Depends(get_current_user), con=Depends(get_db, 
                       "WHERE requester_id=? AND addressee_id=? AND status='pending'", (now(), uid, user["id"]))
     if cur.rowcount != 1:
         raise HTTPException(404, "not_found")
+    _social_notify(con, uid, "friend_accepted", user, "/people/%d" % user["id"])
     return {"relation": "friend"}
 
 
@@ -550,3 +562,48 @@ def invitable_courses(user=Depends(get_current_user), con=Depends(get_db, scope=
         (user["id"], user["id"])).fetchall()
     return [{"id": c["id"], "title": c["title"], "icon": c["icon"], "visibility": c["visibility"]}
             for c in rows if _can_invite(con, user, c)]
+
+
+# ------------------------------------------------------------------ peers on the learning path
+def path_peers(con, viewer, course_id: int, topic_ids: list[int]) -> dict:
+    """Where other members are on a system's path: each person sits on the furthest bubble they've
+    quizzed on (first learn/review answer on that topic). Only members who share their progress in
+    this course (the leaderboard setting) are shown, and never someone blocked either way."""
+    from .auth_routes import site_settings
+    if not topic_ids or not site_settings(con)["leaderboards"]:
+        return {}
+    order = {tid: i for i, tid in enumerate(topic_ids)}
+    marks = ",".join("?" * len(topic_ids))
+    rows = con.execute(
+        f"SELECT l.user_id, c.topic_id, MIN(l.reviewed_at) AS first_at FROM review_log l JOIN cards c ON c.id=l.card_id "
+        f"JOIN course_members m ON m.user_id=l.user_id AND m.course_id=? AND m.share_progress=1 "
+        f"WHERE c.topic_id IN ({marks}) AND l.mode IN ('learn','review','ahead') AND l.user_id!=? "
+        f"GROUP BY l.user_id, c.topic_id", (course_id, *topic_ids, viewer["id"])).fetchall()
+    if not rows:
+        return {}
+    i_blocked, blocked_me = _block_sets(con, viewer["id"])
+    furthest: dict[int, tuple] = {}
+    for r in rows:
+        if r["user_id"] in i_blocked or r["user_id"] in blocked_me:
+            continue
+        cur = furthest.get(r["user_id"])
+        if cur is None or order[r["topic_id"]] > order[cur[0]]:
+            furthest[r["user_id"]] = (r["topic_id"], r["first_at"])
+    if not furthest:
+        return {}
+    rels = _relations(con, viewer["id"])
+    users = {u["id"]: u for u in con.execute(
+        f"SELECT * FROM users WHERE id IN ({','.join('?' * len(furthest))})", tuple(furthest))}
+    out: dict[int, list] = {}
+    for uid, (tid, first_at) in furthest.items():
+        u = users.get(uid)
+        if not u:
+            continue
+        rel = rels.get(uid, "none")
+        out.setdefault(tid, []).append({
+            "id": uid, "display_name": u["display_name"] or u["username"], "avatar": u["avatar"],
+            "friend": rel == "friend", "since": first_at, "status": presence(con, viewer, u, rel)["status"],
+        })
+    for tid in out:  # friends first, then whoever got there most recently
+        out[tid].sort(key=lambda p: (not p["friend"], -(p["since"] or 0)))
+    return out

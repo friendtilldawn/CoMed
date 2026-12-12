@@ -70,6 +70,13 @@ DEFAULT_SETTINGS = {
     "accent": "teal",  # preset accent colour for the default theme
     "custom_theme_id": 0,  # admin-made theme (0 = built-in)
     "share_progress_default": True,  # leaderboards are opt-out
+    # notifications (times are the person's own local time)
+    "notify_reminder": True,
+    "reminder_time": "19:00",
+    "notify_streak": True,
+    "streak_time": "21:00",
+    "notify_milestones": True,
+    "notify_social": True,
 }
 
 
@@ -107,6 +114,9 @@ def clean_settings(incoming: dict) -> dict:
             ZoneInfo(out["timezone"])
         except Exception:
             out.pop("timezone")
+    for k in ("reminder_time", "streak_time"):
+        if k in out and not re.match(r"^([01]\d|2[0-3]):[0-5]\d$", out[k]):
+            out.pop(k)
     return out
 
 

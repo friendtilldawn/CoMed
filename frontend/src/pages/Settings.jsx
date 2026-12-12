@@ -7,6 +7,8 @@ import { ACCENTS } from '../theme'
 import { ThemePreview } from './Admin'
 import { useAuth, useLoad, useT, useToast } from '../context'
 import { Avatar, BANNERS, bannerBg, resizeImage, StatusDot } from '../components/Social'
+import { Kome } from '../components/Celebrate'
+import { currentSubscription, disablePush, enablePush, pushBlocker } from '../components/push'
 
 function Section({ id, title, children }) {
   return (
@@ -115,6 +117,10 @@ export default function Settings() {
 
       <Section id="rotations" title={t('rotations')}>
         <Rotations />
+      </Section>
+
+      <Section id="notifications" title={t('notifications')}>
+        <NotificationSettings s={s} setSetting={setSetting} Toggle={Toggle} />
       </Section>
 
       <Section id="socials" title={t('socials_settings')}>
@@ -470,6 +476,77 @@ function SocialSettings() {
           <span className="field-hint">{t('no_blocked')}</span>
         )}
       </div>
+    </div>
+  )
+}
+
+// ------------------------------------------------------------------ notifications
+function NotificationSettings({ s, setSetting, Toggle }) {
+  const { t, errorText } = useT()
+  const toast = useToast()
+  const [dev, setDev] = useState({ loading: true })
+  const refresh = async () => {
+    const block = pushBlocker()
+    let sub = null
+    try { sub = await currentSubscription() } catch {}
+    let key = {}
+    try { key = await api.get('/api/push/key') } catch {}
+    setDev({ loading: false, on: !!sub, block, devices: key.devices || 0, available: key.available !== false })
+  }
+  useEffect(() => { refresh() }, [])
+  const on = async () => {
+    try {
+      await enablePush()
+      toast(t('push_enabled'))
+    } catch (e) {
+      toast(t('push_err_' + (e.message || 'unsupported')), 'error')
+    }
+    refresh()
+  }
+  const off = async () => {
+    await disablePush().catch(() => {})
+    refresh()
+  }
+  const test = async () => {
+    try {
+      const r = await api.post('/api/push/test')
+      toast(r.sent ? t('push_test_sent', { n: r.sent }) : t('push_test_inbox'))
+    } catch (e) {
+      toast(errorText(e), 'error')
+    }
+  }
+  const Time = ({ k, disabled }) => (
+    <input type="time" className="time-input" key={s[k]} defaultValue={s[k]} disabled={disabled} step={300}
+      onBlur={(e) => e.target.value && e.target.value !== s[k] && setSetting(k, e.target.value)} />
+  )
+  return (
+    <div className="stack notif-settings">
+      <div className="push-device">
+        <Kome mood={dev.on ? 'party' : 'happy'} size={64} />
+        <div className="push-device-text">
+          <b>{dev.loading ? '…' : dev.on ? t('push_on_here') : t('push_off_here')}</b>
+          <span className="small muted">
+            {dev.block ? t('push_block_' + dev.block) : !dev.available ? t('push_block_server') : t('push_explainer')}
+          </span>
+          <div className="row-actions">
+            {!dev.loading && !dev.on && !dev.block && dev.available && <button className="btn btn-primary btn-small" onClick={on}><Icon name="bell" size={16} /> {t('turn_on_here')}</button>}
+            {dev.on && <button className="btn btn-ghost btn-small" onClick={off}>{t('turn_off_here')}</button>}
+            <button className="btn btn-ghost btn-small" onClick={test}>{t('send_test')}</button>
+          </div>
+          {dev.devices > 0 && <span className="small muted">{t('push_devices', { n: dev.devices })}</span>}
+        </div>
+      </div>
+      <div className="notif-row">
+        <Toggle checked={s.notify_reminder} onChange={(v) => setSetting('notify_reminder', v)} label={t('notify_reminder')} hint={t('notify_reminder_hint')} />
+        <Time k="reminder_time" disabled={!s.notify_reminder} />
+      </div>
+      <div className="notif-row">
+        <Toggle checked={s.notify_streak} onChange={(v) => setSetting('notify_streak', v)} label={t('notify_streak')} hint={t('notify_streak_hint')} />
+        <Time k="streak_time" disabled={!s.notify_streak} />
+      </div>
+      <Toggle checked={s.notify_milestones} onChange={(v) => setSetting('notify_milestones', v)} label={t('notify_milestones')} hint={t('notify_milestones_hint')} />
+      <Toggle checked={s.notify_social} onChange={(v) => setSetting('notify_social', v)} label={t('notify_social')} hint={t('notify_social_hint')} />
+      <p className="small muted">{t('notify_tz_hint', { tz: s.timezone })}</p>
     </div>
   )
 }

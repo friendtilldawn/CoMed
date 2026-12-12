@@ -1,4 +1,5 @@
 """CoMed: FastAPI application entry point."""
+import asyncio
 import html
 import os
 import re
@@ -9,7 +10,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from .db import connect, init_db
-from .routers import admin, auth_routes, cards, content, courses, importer, social, study
+from .routers import admin, auth_routes, cards, content, courses, importer, notifs, social, study
 
 STATIC_DIR = os.environ.get("STATIC_DIR", os.path.join(os.path.dirname(__file__), "..", "static"))
 
@@ -17,7 +18,23 @@ STATIC_DIR = os.environ.get("STATIC_DIR", os.path.join(os.path.dirname(__file__)
 @asynccontextmanager
 async def lifespan(_app):
     init_db()
+    task = asyncio.create_task(_notification_loop())
     yield
+    task.cancel()
+
+
+async def _notification_loop():
+    """Study reminders and streak alerts: checked once a minute in each person's time zone."""
+    from .notify import tick
+    if os.environ.get("COMED_NOTIFY", "1") == "0":
+        return
+    await asyncio.sleep(5)
+    while True:
+        try:
+            await asyncio.to_thread(tick)
+        except Exception:  # noqa: BLE001 — keep the loop alive
+            pass
+        await asyncio.sleep(60)
 
 
 app = FastAPI(title="CoMed", version="1.0.0", docs_url="/api/docs", openapi_url="/api/openapi.json", lifespan=lifespan)
@@ -31,6 +48,7 @@ app.include_router(importer.router)
 app.include_router(courses.router)
 app.include_router(admin.router)
 app.include_router(social.router)
+app.include_router(notifs.router)
 
 
 @app.get("/api/health")
