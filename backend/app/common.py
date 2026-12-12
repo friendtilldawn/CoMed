@@ -77,6 +77,9 @@ DEFAULT_SETTINGS = {
     "streak_time": "21:00",
     "notify_milestones": True,
     "notify_social": True,
+    # focus: courses pushed to the top of Home and first in mixed study sessions
+    "focus_course_ids": [],
+    "focus_bundle_id": 0,
 }
 
 
@@ -92,6 +95,8 @@ def clean_settings(incoming: dict) -> dict:
         if k not in incoming:
             continue
         v = incoming[k]
+        if isinstance(default, list):
+            continue  # set through their own endpoints (e.g. /api/focus)
         try:
             if isinstance(default, bool):
                 out[k] = bool(v)
@@ -173,11 +178,16 @@ def verify_password(password: str, stored: str) -> bool:
         return False
 
 
+def token_hash(token: str) -> str:
+    """Sessions are stored as SHA-256 of the cookie value, so a copy of the database can't log anyone in."""
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
 def create_session(con, user_id: int) -> str:
     token = secrets.token_urlsafe(32)
     con.execute(
         "INSERT INTO sessions(token, user_id, created_at, expires_at) VALUES (?,?,?,?)",
-        (token, user_id, now(), now() + SESSION_DAYS * 86400),
+        (token_hash(token), user_id, now(), now() + SESSION_DAYS * 86400),
     )
     return token
 
@@ -188,7 +198,7 @@ def get_current_user(request: Request, con=Depends(get_db, scope="function")):
         raise HTTPException(401, "not_authenticated")
     row = con.execute(
         "SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token=? AND s.expires_at > ?",
-        (token, now()),
+        (token_hash(token), now()),
     ).fetchone()
     if not row:
         raise HTTPException(401, "not_authenticated")

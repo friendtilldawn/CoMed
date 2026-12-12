@@ -33,6 +33,7 @@ const P = {
   left: <path d="m15 5-7 7 7 7" />,
   right: <path d="m9 5 7 7-7 7" />,
   down: <path d="m5 9 7 7 7-7" />,
+  up: <path d="m5 15 7-7 7 7" />,
   target: <><circle cx="12" cy="12" r="8.5" /><circle cx="12" cy="12" r="4.5" /><circle cx="12" cy="12" r="1" /></>,
   sidebar: <><rect x="3.5" y="4.5" width="17" height="15" rx="2.5" /><path d="M9.5 4.5v15" /></>,
   panelright: <><rect x="3.5" y="4.5" width="17" height="15" rx="2.5" /><path d="M14.5 4.5v15" /><path d="M16.8 9h1.6M16.8 12h1.6" /></>,

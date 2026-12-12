@@ -535,6 +535,12 @@ def unsend(mid: int, user=Depends(get_current_user), con=Depends(get_db, scope="
     if not m or m["sender_id"] != user["id"]:
         raise HTTPException(404, "not_found")
     con.execute("UPDATE messages SET body='', image=NULL, course_id=NULL, deleted=1 WHERE id=?", (mid,))
+    # With secure_delete on, checkpointing now also clears the old text from the write-ahead log.
+    try:
+        con.commit()
+        con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    except Exception:
+        pass
     return {"ok": True}
 
 

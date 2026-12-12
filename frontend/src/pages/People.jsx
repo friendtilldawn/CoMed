@@ -122,7 +122,7 @@ export function MyStatus({ me, onChanged }) {
       <div className="segmented status-picker" role="radiogroup" aria-label={t('my_status')}>
         {[['auto', 'online'], ['dnd', 'dnd'], ['invisible', 'offline']].map(([m, dot]) => (
           <button key={m} role="radio" aria-checked={mode === m} className={mode === m ? 'on' : ''} onClick={() => set(m)}>
-            <StatusDot status={dot} size={10} /> {t('mode_' + m)}
+            <StatusDot status={dot} size={10} /> {t('smode_' + m)}
           </button>
         ))}
       </div>

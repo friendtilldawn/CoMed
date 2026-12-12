@@ -205,15 +205,19 @@ function CoursePill({ collapsed }) {
   const toast = useToast()
   const nav = useNavigate()
   const pop = usePopover()
+  const { user } = useAuth()
   const [courses, setCourses] = useState(null)
   const [active, setActive] = useState(null)
   const loc = useLocation()
+  const focus = user?.settings?.focus_course_ids || []
   useEffect(() => {
     api.get('/api/courses').then((list) => {
+      const rank = (c) => (focus.includes(c.id) ? focus.indexOf(c.id) : 1000)
+      list = [...list].sort((a, b) => rank(a) - rank(b))
       setCourses(list)
       setActive(list.find((c) => c.active) || list[0] || null)
     }).catch(() => {})
-  }, [loc.pathname])
+  }, [loc.pathname, focus.join(',')]) // eslint-disable-line react-hooks/exhaustive-deps
   const pick = async (c) => {
     try {
       await api.post(`/api/courses/${c.id}/activate`)
@@ -240,6 +244,7 @@ function CoursePill({ collapsed }) {
           {(courses || []).map((c) => (
             <button key={c.id} role="menuitem" className={`pop-item ${active?.id === c.id ? 'on' : ''}`} onClick={() => pick(c)}>
               <span className="course-emoji">{c.icon}</span> <span className="pop-item-text">{c.title}</span>
+              {focus.includes(c.id) && <span className="focus-dot" title={t('in_focus')}><Icon name="target" size={14} /></span>}
               {active?.id === c.id && <Icon name="check" size={16} />}
             </button>
           ))}
@@ -392,7 +397,7 @@ function AvatarMenu() {
           <div className="status-mini" role="radiogroup" aria-label={t('my_status')}>
             {[['auto', 'online'], ['dnd', 'dnd'], ['invisible', 'offline']].map(([m, dot]) => (
               <button key={m} role="radio" aria-checked={mode === m} className={mode === m ? 'on' : ''} onClick={() => setMode(m)}>
-                <StatusDot status={dot} size={9} /> {t('mode_' + m)}
+                <StatusDot status={dot} size={9} /> {t('smode_' + m)}
               </button>
             ))}
           </div>

@@ -1,7 +1,9 @@
+import { useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { api } from '../api'
 import Icon from '../components/Icon'
 import { Kome } from '../components/Celebrate'
+import { FocusPicker } from '../components/Focus'
 import { Bar, ErrorBox, Spinner } from '../components/ui'
 import { useAuth, useLoad, useT } from '../context'
 import { formatDuration, pct, systemName } from '../util'
@@ -11,6 +13,7 @@ export default function Home() {
   const { user } = useAuth()
   const nav = useNavigate()
   const { data, error, loading, reload } = useLoad(() => api.get('/api/dashboard'), [])
+  const [focusOpen, setFocusOpen] = useState(false)
 
   if (loading && !data) return <Spinner />
   if (error) return <ErrorBox error={error} onRetry={reload} />
@@ -27,9 +30,15 @@ export default function Home() {
         <p className="muted">{dateLabel}</p>
         <h1>{t('hello', { name: user.display_name })}</h1>
         {d.course ? (
-          <Link to={`/courses/${d.course.id}`} className="course-chip" style={{ '--course-color': d.course.color }}>
-            <span>{d.course.icon}</span> {d.course.title} <Icon name="right" size={14} />
-          </Link>
+          d.focus_bundle ? (
+            <button className="course-chip" onClick={() => setFocusOpen(true)}>
+              <span>{d.focus_bundle.icon}</span> {d.focus_bundle.title} <Icon name="down" size={14} />
+            </button>
+          ) : (
+            <Link to={`/courses/${d.course.id}`} className="course-chip" style={{ '--course-color': d.course.color }}>
+              <span>{d.course.icon}</span> {d.course.title} <Icon name="right" size={14} />
+            </Link>
+          )
         ) : (
           <Link to="/discover" className="course-chip"><Icon name="compass" size={14} /> {t('pick_a_course')}</Link>
         )}
@@ -78,6 +87,9 @@ export default function Home() {
         </div>
       </section>
 
+      <HomeCourses d={d} onFocus={() => setFocusOpen(true)} />
+      <FocusPicker open={focusOpen} onClose={() => setFocusOpen(false)} onSaved={reload} />
+
       {rot ? (
         <section className="rotation">
           <div className="rotation-head">
@@ -110,9 +122,9 @@ export default function Home() {
                 {t('continue_topic', { name: rot.next_topic.name })}
               </button>
             )}
-            {rot.system && (
-              <Link className="btn btn-ghost" to={`/systems/${rot.system.id}`}>
-                {t('open_path')}
+            {rot.course && (
+              <Link className="btn btn-ghost" to={`/courses/${rot.course.id}`}>
+                {t('open_course')}
               </Link>
             )}
           </div>
@@ -132,7 +144,7 @@ export default function Home() {
         <section className="continue">
           <span className="continue-icon">{d.continue.system?.icon}</span>
           <div className="continue-body">
-            <p className="muted small">{systemName(d.continue.system, lang)}</p>
+            <p className="muted small">{d.continue.system?.course_title ? `${d.continue.system.course_title} › ` : ''}{systemName(d.continue.system, lang)}</p>
             <h3>{d.continue.topic_name}</h3>
             <span className="small muted">{t('new_cards_waiting', { n: d.continue.new })}</span>
           </div>
@@ -180,5 +192,43 @@ export default function Home() {
         </div>
       </section>
     </div>
+  )
+}
+
+/** Your courses, focused ones first; the focus buttons push those courses harder. */
+function HomeCourses({ d, onFocus }) {
+  const { t } = useT()
+  const nav = useNavigate()
+  const list = d.courses || []
+  if (!list.length) return null
+  const focused = list.filter((c) => c.focused)
+  const focusDue = focused.reduce((n, c) => n + c.due, 0)
+  const focusNew = focused.reduce((n, c) => n + c.new, 0)
+  return (
+    <section className="home-courses">
+      <div className="week-head">
+        <h2 className="section-title">{focused.length ? t('your_focus') : t('your_courses_home')}</h2>
+        <button className="btn btn-ghost btn-small" onClick={onFocus}><Icon name="target" size={16} /> {focused.length ? t('change_focus') : t('set_focus')}</button>
+      </div>
+      {focused.length > 0 && (
+        <div className="focus-actions">
+          {focusDue > 0 && <button className="btn btn-primary btn-small" onClick={() => nav('/study/review?focus=1')}><Icon name="repeat" size={16} /> {t('review_focus', { n: focusDue })}</button>}
+          {focusNew > 0 && <button className="btn btn-ghost btn-small" onClick={() => nav('/study/learn?focus=1')}><Icon name="book" size={16} /> {t('learn_focus')}</button>}
+        </div>
+      )}
+      <div className="hc-row">
+        {list.map((c) => (
+          <Link key={c.id} to={`/courses/${c.id}`} className={`hc-card ${c.focused ? 'focused' : ''}`} style={{ '--course-color': c.color }}>
+            <span className="hc-top">
+              <span className="hc-icon">{c.icon}</span>
+              {c.focused && <span className="hc-star" title={t('in_focus')}><Icon name="target" size={14} /></span>}
+            </span>
+            <b className="hc-title">{c.title}</b>
+            <span className="small muted">{c.subtopics} {t('systems_lc')}{c.due ? ` · ${t('n_due', { n: c.due })}` : ''}</span>
+            <span className="hc-bar"><i style={{ width: `${c.total ? (c.learned / c.total) * 100 : 0}%` }} /></span>
+          </Link>
+        ))}
+      </div>
+    </section>
   )
 }

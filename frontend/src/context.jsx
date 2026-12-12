@@ -89,7 +89,8 @@ export function I18nProvider({ children }) {
   const errorText = useCallback(
     (err) => {
       const code = err?.code || err?.message || 'request_failed'
-      return DICT[lang]?.[`err_${code}`] ?? DICT.en[`err_${code}`] ?? t('err_request_failed')
+      const msg = DICT[lang]?.[`err_${code}`] ?? DICT.en[`err_${code}`] ?? t('err_request_failed')
+      return err?.detail ? `${msg} (${err.detail})` : msg
     },
     [lang, t],
   )

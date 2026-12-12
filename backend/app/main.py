@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from .db import connect, init_db
-from .routers import admin, auth_routes, cards, content, courses, importer, notifs, social, study
+from .routers import admin, auth_routes, bundles, cards, content, courses, importer, notifs, social, study
 
 STATIC_DIR = os.environ.get("STATIC_DIR", os.path.join(os.path.dirname(__file__), "..", "static"))
 
@@ -49,6 +49,7 @@ app.include_router(courses.router)
 app.include_router(admin.router)
 app.include_router(social.router)
 app.include_router(notifs.router)
+app.include_router(bundles.router)
 
 
 @app.get("/api/health")

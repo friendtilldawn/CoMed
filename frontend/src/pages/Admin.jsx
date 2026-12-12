@@ -29,6 +29,7 @@ export default function Admin() {
     { id: 'overview', label: t('adm_overview'), icon: 'chart' },
     { id: 'users', label: t('users'), icon: 'users' },
     { id: 'invites', label: t('adm_invites'), icon: 'ticket' },
+    { id: 'bundles', label: t('packages'), icon: 'layers' },
     { id: 'courses', label: t('adm_courses'), icon: 'grid' },
     { id: 'themes', label: t('adm_themes'), icon: 'palette' },
     { id: 'site', label: t('adm_site'), icon: 'settings' },
@@ -43,6 +44,7 @@ export default function Admin() {
         {tab === 'overview' && <Overview />}
         {tab === 'users' && <UsersAdmin />}
         {tab === 'invites' && <InvitesAdmin />}
+        {tab === 'bundles' && <BundlesAdmin />}
         {tab === 'courses' && <CoursesAdmin />}
         {tab === 'themes' && <ThemesAdmin />}
         {tab === 'site' && <SiteAdmin />}
@@ -543,5 +545,112 @@ function InvitesAdmin() {
         )}
       </div>
     </div>
+  )
+}
+
+// ------------------------------------------------------------------ packages (bundles of courses)
+function BundlesAdmin() {
+  const { t, errorText } = useT()
+  const toast = useToast()
+  const list = useLoad(() => api.get('/api/bundles'), [])
+  const courses = useLoad(() => api.get('/api/admin/courses'), [])
+  const [edit, setEdit] = useState(null) // null | {} (new) | bundle
+  const remove = async (b) => {
+    try {
+      await api.del(`/api/bundles/${b.id}`)
+      list.reload()
+    } catch (e) {
+      toast(errorText(e), 'error')
+    }
+  }
+  const move = async (b, dir) => {
+    const arr = [...list.data]
+    const i = arr.findIndex((x) => x.id === b.id)
+    const j = i + dir
+    if (j < 0 || j >= arr.length) return
+    ;[arr[i], arr[j]] = [arr[j], arr[i]]
+    await Promise.all(arr.map((x, pos) => api.patch(`/api/bundles/${x.id}`, { position: pos })))
+    list.reload()
+  }
+  return (
+    <div className="stack">
+      <p className="small muted">{t('packages_admin_hint')}</p>
+      <div><button className="btn btn-primary" onClick={() => setEdit({})}><Icon name="plus" size={18} /> {t('new_package')}</button></div>
+      {list.loading && !list.data ? <Spinner /> : !list.data?.length ? <Empty icon="layers" title={t('no_packages_yet')} /> : (
+        <ul className="bundle-admin-list">
+          {list.data.map((b, i) => (
+            <li key={b.id} className="panel">
+              <span className="bundle-icon">{b.icon}</span>
+              <div className="bundle-admin-main">
+                <b>{b.title}</b>
+                <span className="small muted">{b.courses.map((c) => `${c.icon} ${c.title}`).join('  ·  ') || t('no_courses_in_package')}</span>
+              </div>
+              <div className="row-actions nowrap">
+                <button className="icon-btn" disabled={i === 0} onClick={() => move(b, -1)} aria-label={t('move_up')}><Icon name="up" size={18} /></button>
+                <button className="icon-btn" disabled={i === list.data.length - 1} onClick={() => move(b, 1)} aria-label={t('move_down')}><Icon name="down" size={18} /></button>
+                <button className="btn btn-ghost btn-small" onClick={() => setEdit(b)}><Icon name="edit" size={16} /> {t('edit')}</button>
+                <ConfirmButton className="btn btn-ghost btn-small btn-danger" confirmText={t('confirm_delete')} onConfirm={() => remove(b)}>
+                  <Icon name="trash" size={16} />
+                </ConfirmButton>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+      {edit && <BundleForm bundle={edit} courses={courses.data || []} onClose={() => setEdit(null)} onSaved={() => { setEdit(null); list.reload() }} />}
+    </div>
+  )
+}
+
+function BundleForm({ bundle, courses, onClose, onSaved }) {
+  const { t, errorText } = useT()
+  const toast = useToast()
+  const [f, setF] = useState({ title: bundle.title || '', icon: bundle.icon || '🎒', description: bundle.description || '',
+    course_ids: (bundle.courses || []).map((c) => c.id) })
+  const [busy, setBusy] = useState(false)
+  const toggle = (id) => setF((x) => ({ ...x, course_ids: x.course_ids.includes(id) ? x.course_ids.filter((c) => c !== id) : [...x.course_ids, id] }))
+  const shareable = courses.filter((c) => c.visibility !== 'private')
+  const save = async () => {
+    setBusy(true)
+    try {
+      if (bundle.id) await api.patch(`/api/bundles/${bundle.id}`, f)
+      else await api.post('/api/bundles', f)
+      onSaved()
+    } catch (e) {
+      toast(errorText(e), 'error')
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <Modal open onClose={onClose} title={bundle.id ? t('edit_package') : t('new_package')}
+      footer={<button className="btn btn-primary" disabled={busy || !f.title.trim()} onClick={save}>{t('save')}</button>}>
+      <div className="form">
+        <div className="form-row">
+          <Field label={t('icon')}><input className="emoji-input" value={f.icon} maxLength={8} onChange={(e) => setF({ ...f, icon: e.target.value })} /></Field>
+          <Field label={t('package_name')}><input value={f.title} maxLength={80} onChange={(e) => setF({ ...f, title: e.target.value })} placeholder="Paket Stase Mayor" autoFocus /></Field>
+        </div>
+        <Field label={t('description')}><input value={f.description} maxLength={300} onChange={(e) => setF({ ...f, description: e.target.value })} placeholder="IPD, IKA, Obsgin, Bedah" /></Field>
+        <div className="field">
+          <span className="field-label">{t('package_courses')}</span>
+          <span className="field-hint">{t('package_courses_hint')}</span>
+          <ul className="focus-list">
+            {shareable.map((c) => {
+              const n = f.course_ids.indexOf(c.id)
+              return (
+                <li key={c.id}>
+                  <button type="button" className={`focus-item ${n >= 0 ? 'on' : ''}`} onClick={() => toggle(c.id)} aria-pressed={n >= 0}>
+                    <span className="focus-num">{n >= 0 ? n + 1 : ''}</span>
+                    <span className="focus-icon" style={{ background: c.color || 'var(--brand-soft)' }}>{c.icon}</span>
+                    <span className="focus-text"><b>{c.title}</b><span className="small muted">{t('vis_' + c.visibility)}</span></span>
+                    {n >= 0 && <Icon name="check" size={18} />}
+                  </button>
+                </li>
+              )
+            })}
+          </ul>
+        </div>
+      </div>
+    </Modal>
   )
 }

@@ -155,10 +155,13 @@ def reminder_context(con, user, settings) -> dict:
         "AND suspended=0 AND due<=? AND " + JOINED_CARDS, (user["id"], day_start_ts(settings) + 86400)).fetchone()[0]
     topic = None
     if not due:
-        r = con.execute(
-            "SELECT t.name FROM review_log l JOIN cards c ON c.id=l.card_id JOIN topics t ON t.id=c.topic_id "
-            "WHERE l.user_id=? ORDER BY l.id DESC LIMIT 1", (user["id"],)).fetchone()
-        topic = r[0] if r else None
+        from .progress import next_topic, system_path
+        from .routers.study import _ordered_system_ids
+        for sid in _ordered_system_ids(con, user)[:40]:  # focused courses first
+            nt = next_topic(system_path(con, user, sid))
+            if nt:
+                topic = nt["name"]
+                break
     return {"due": due, "topic": topic}
 
 

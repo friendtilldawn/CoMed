@@ -82,7 +82,7 @@ function CourseInvite({ m, onJoined }) {
     setBusy(true)
     try {
       const r = await api.post(`/api/messages/item/${m.id}/join`)
-      toast(t('joined_course'))
+      toast(t('joined_course_msg'))
       onJoined?.()
       nav(`/courses/${r.course_id}`)
     } catch (e) {
@@ -102,7 +102,7 @@ function CourseInvite({ m, onJoined }) {
       {m.mine || m.course.joined ? (
         <Link className="btn btn-ghost btn-small" to={`/courses/${m.course.id}`}>{t('open')}</Link>
       ) : (
-        <button className="btn btn-primary btn-small" disabled={busy} onClick={join}>{t('join')}</button>
+        <button className="btn btn-primary btn-small" disabled={busy} onClick={join}>{t('join_course_btn')}</button>
       )}
     </div>
   )

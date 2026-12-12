@@ -12,7 +12,7 @@ MEDIA_DIR = os.path.join(DATA_DIR, "media")
 FILES_DIR = os.path.join(DATA_DIR, "files")
 TMP_DIR = os.path.join(DATA_DIR, "tmp")
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 6
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
@@ -215,7 +215,8 @@ CREATE TABLE IF NOT EXISTS rotations (
   end_date TEXT,
   exam_date TEXT,
   active INTEGER NOT NULL DEFAULT 1,
-  created_at INTEGER
+  created_at INTEGER,
+  course_id INTEGER REFERENCES courses(id) ON DELETE SET NULL
 );
 
 CREATE TABLE IF NOT EXISTS signup_invites (
@@ -267,6 +268,31 @@ CREATE TABLE IF NOT EXISTS messages (
 CREATE INDEX IF NOT EXISTS idx_messages_pair ON messages(sender_id, recipient_id, id);
 CREATE INDEX IF NOT EXISTS idx_messages_inbox ON messages(recipient_id, read_at);
 
+CREATE TABLE IF NOT EXISTS bundles (
+  id INTEGER PRIMARY KEY,
+  title TEXT NOT NULL,
+  icon TEXT NOT NULL DEFAULT '🎒',
+  description TEXT NOT NULL DEFAULT '',
+  owner_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  visibility TEXT NOT NULL DEFAULT 'featured',
+  position INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS bundle_courses (
+  bundle_id INTEGER NOT NULL REFERENCES bundles(id) ON DELETE CASCADE,
+  course_id INTEGER NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
+  position INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (bundle_id, course_id)
+);
+
+CREATE TABLE IF NOT EXISTS deck_media (
+  course_id INTEGER NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  url TEXT NOT NULL,
+  PRIMARY KEY (course_id, name)
+);
+
 CREATE TABLE IF NOT EXISTS push_subscriptions (
   id INTEGER PRIMARY KEY,
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -314,6 +340,8 @@ def connect() -> sqlite3.Connection:
     con.row_factory = sqlite3.Row
     con.execute("PRAGMA foreign_keys = ON")
     con.execute("PRAGMA busy_timeout = 30000")
+    # Overwrite deleted content (e.g. unsent messages) with zeros instead of leaving it in free pages.
+    con.execute("PRAGMA secure_delete = ON")
     return con
 
 
@@ -367,8 +395,15 @@ def init_db():
         ):
             if col not in user_cols:
                 con.execute(f"ALTER TABLE users ADD COLUMN {col} {ddl}")
+        for table in ("courses", "systems", "topics", "cards"):  # stable ids for the JSON deck format
+            if "ext_id" not in _columns(con, table):
+                con.execute(f"ALTER TABLE {table} ADD COLUMN ext_id TEXT")
+        con.execute("CREATE INDEX IF NOT EXISTS idx_courses_ext ON courses(ext_id)")
+        con.execute("CREATE INDEX IF NOT EXISTS idx_cards_ext ON cards(ext_id)")
         if "deleted" not in _columns(con, "messages"):
             con.execute("ALTER TABLE messages ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0")
+        if "course_id" not in _columns(con, "rotations"):
+            con.execute("ALTER TABLE rotations ADD COLUMN course_id INTEGER REFERENCES courses(id) ON DELETE SET NULL")
         if "course_id" not in _columns(con, "systems"):
             con.execute("ALTER TABLE systems ADD COLUMN course_id INTEGER REFERENCES courses(id) ON DELETE CASCADE")
         con.execute("CREATE INDEX IF NOT EXISTS idx_systems_course ON systems(course_id, position)")
@@ -384,6 +419,12 @@ def init_db():
             # Sign-up becomes invite-only by default now that the app is on a public domain.
             if get_meta(con, "site_registration") is None:
                 set_meta(con, "site_registration", "closed" if get_meta(con, "site_allow_registration") == "0" else "invite")
+        if version < 5:
+            from .migrate_v5 import migrate
+            migrate(con)
+        if version < 6:
+            from .migrate_v5 import migrate_v6
+            migrate_v6(con)
         set_meta(con, "schema_version", SCHEMA_VERSION)
         con.commit()
     finally:

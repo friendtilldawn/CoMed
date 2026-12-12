@@ -22,6 +22,7 @@ from urllib.parse import unquote
 import zstandard
 
 from .common import index_card, index_item, infer_category_from_tags, next_position
+from .emoji_guess import guess_emoji
 from .db import MEDIA_DIR, TMP_DIR, now
 
 ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
@@ -331,9 +332,11 @@ def _find_or_create_system(con, course_id: int, name: str) -> int:
                       (course_id, name, name)).fetchone()
     if row:
         return row["id"]
+    course_icon = (con.execute("SELECT icon FROM courses WHERE id=?", (course_id,)).fetchone() or {"icon": None})["icon"]
     return con.execute(
         "INSERT INTO systems(course_id, name, icon, color, position, created_at) VALUES (?,?,?,?,?,?)",
-        (course_id, name, "📚", "#46617A", next_position(con, "systems", "course_id=?", (course_id,)), now()),
+        (course_id, name, guess_emoji(name, "📘", avoid=course_icon), "#46617A",
+         next_position(con, "systems", "course_id=?", (course_id,)), now()),
     ).lastrowid
 
 
@@ -371,8 +374,8 @@ def import_apkg(con, path: str, mode: str, system_id: int | None = None, topic_i
             title = (course_title or root or (used_decks[0] if len(used_decks) == 1 else "") or file_stem or "Anki deck")[:120]
             course_id = con.execute(
                 "INSERT INTO courses(title, description, icon, color, owner_id, visibility, position, created_at, updated_at)"
-                " VALUES (?, '', '🗂️', '#46617A', ?, 'private', ?, ?, ?)",
-                (title, owner_id, next_position(con, "courses", "1=1", ()), now(), now()),
+                " VALUES (?, '', ?, '#46617A', ?, 'private', ?, ?, ?)",
+                (title, guess_emoji(title, "📘"), owner_id, next_position(con, "courses", "1=1", ()), now(), now()),
             ).lastrowid
             con.execute("INSERT OR IGNORE INTO course_members(user_id, course_id, joined_at, share_progress) VALUES (?,?,?,1)",
                         (owner_id, course_id, now()))

@@ -1,0 +1,85 @@
+{
+  "format": "comed-deck",
+  "version": 1,
+  "course": {
+    "id": "neurologi",
+    "name": "Neurologi",
+    "emoji": "🧠",
+    "color": "#5A55B0",
+    "description": "Neurologi high-yield untuk koas."
+  },
+  "subtopics": [
+    {
+      "id": "stroke",
+      "name": "Stroke",
+      "emoji": "⚡",
+      "notes": [
+        { "kind": "summary", "title": "Ringkasan Stroke", "body": "## Stroke\n- **Iskemik** ±85%\n- **Hemoragik** ±15%" }
+      ],
+      "resources": [
+        { "kind": "guideline", "title": "PNPK Tata Laksana Stroke", "organization": "Kemenkes RI", "year": 2019, "url": "https://example.org/pnpk-stroke" }
+      ],
+      "roadmap": [
+        {
+          "id": "stroke-iskemik",
+          "title": "Stroke iskemik",
+          "kind": "disease",
+          "cards": [
+            {
+              "id": "si-01",
+              "category": "definition",
+              "front": "Definisi **stroke** menurut WHO?",
+              "back": "Defisit neurologis fokal/global yang terjadi **mendadak**, berlangsung **>24 jam** atau menyebabkan kematian, akibat gangguan vaskular."
+            },
+            {
+              "id": "si-02",
+              "type": "cloze",
+              "category": "treatment",
+              "front": "Trombolisis alteplase diberikan dalam {{c1::4,5 jam}} sejak onset dengan dosis {{c2::0,9 mg/kgBB}} (maks 90 mg)."
+            },
+            {
+              "id": "si-03",
+              "category": "investigation",
+              "front": "Gambaran CT non-kontras pada stroke iskemik akut <6 jam?",
+              "back": "Sering **normal**. Cari *early sign*: hilangnya diferensiasi gray–white, *hyperdense MCA sign*.\n\n![CT kepala](media/ct-early-sign.png)",
+              "tags": ["high-yield", "radiologi"]
+            }
+          ]
+        },
+        {
+          "id": "stroke-hemoragik",
+          "title": "Stroke hemoragik",
+          "cards": [
+            {
+              "id": "sh-01",
+              "category": "redflag",
+              "front": "Tanda herniasi yang harus segera dikenali?",
+              "back": "- Penurunan kesadaran progresif\n- Pupil anisokor\n- Trias Cushing: hipertensi, bradikardia, napas ireguler"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "kejang",
+      "name": "Kejang",
+      "emoji": "⚡",
+      "roadmap": [
+        {
+          "id": "status-epileptikus",
+          "title": "Status epileptikus",
+          "videos": [{ "title": "Status epilepticus in 5 minutes", "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ" }],
+          "cards": [
+            {
+              "id": "se-01",
+              "format": "html",
+              "category": "treatment",
+              "front": "Lini pertama status epileptikus?",
+              "back": "<b>Benzodiazepin</b>: diazepam 10 mg IV atau midazolam 10 mg IM"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

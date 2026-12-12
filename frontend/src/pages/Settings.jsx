@@ -208,8 +208,8 @@ function Rotations() {
   const { t, lang, errorText } = useT()
   const toast = useToast()
   const rots = useLoad(() => api.get('/api/rotations'), [])
-  const systems = useLoad(() => api.get('/api/systems?all=1'), [])
-  const empty = { name: '', system_id: '', start_date: '', end_date: '', exam_date: '' }
+  const courses = useLoad(() => api.get('/api/courses'), [])
+  const empty = { name: '', course_id: '', start_date: '', end_date: '', exam_date: '' }
   const [f, setF] = useState(empty)
   const [open, setOpen] = useState(false)
   const set = (k) => (e) => setF((x) => ({ ...x, [k]: e.target.value }))
@@ -217,7 +217,7 @@ function Rotations() {
 
   const save = async () => {
     try {
-      await api.post('/api/rotations', { ...f, system_id: f.system_id ? Number(f.system_id) : null })
+      await api.post('/api/rotations', { ...f, course_id: f.course_id ? Number(f.course_id) : null })
       setF(empty)
       setOpen(false)
       rots.reload()
@@ -240,7 +240,7 @@ function Rotations() {
       <ul className="rot-list">
         {(rots.data || []).map((r) => (
           <li key={r.id} className={r.active ? 'active' : ''}>
-            <span className="rot-icon">{r.system?.icon || '🏥'}</span>
+            <span className="rot-icon">{r.course?.icon || '🏥'}</span>
             <div className="rot-body">
               <b>{r.name}</b>
               <span className="small muted">
@@ -260,9 +260,9 @@ function Rotations() {
         <div className="form">
           <Field label={t('rotation_name')}><input value={f.name} onChange={set('name')} placeholder="Stase Ilmu Penyakit Dalam" autoFocus /></Field>
           <Field label={t('linked_system')} hint={t('linked_system_hint')}>
-            <select value={f.system_id} onChange={set('system_id')}>
+            <select value={f.course_id} onChange={set('course_id')}>
               <option value="">—</option>
-              {(systems.data || []).map((s) => <option key={s.id} value={s.id}>{s.icon} {s.name} — {s.course_title}</option>)}
+              {(courses.data || []).map((c) => <option key={c.id} value={c.id}>{c.icon} {c.title}</option>)}
             </select>
           </Field>
           <div className="form-row">
@@ -455,7 +455,7 @@ function SocialSettings() {
   return (
     <div className="stack">
       <Choice field="status_mode" label={t('my_status')} hint={t('my_status_hint')}
-        options={[['auto', t('mode_auto'), 'online'], ['dnd', t('mode_dnd'), 'dnd'], ['invisible', t('mode_invisible'), 'offline']]} />
+        options={[['auto', t('smode_auto'), 'online'], ['dnd', t('smode_dnd'), 'dnd'], ['invisible', t('smode_invisible'), 'offline']]} />
       <Choice field="status_visibility" label={t('who_sees_status')} hint={t('who_sees_status_hint')}
         options={[['everyone', t('vis_everyone')], ['friends', t('vis_friends')], ['nobody', t('vis_nobody')]]} />
       <Choice field="message_privacy" label={t('who_can_message')}

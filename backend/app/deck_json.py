@@ -1,0 +1,539 @@
+"""CoMed deck format ("comed-deck" v1): JSON, or a .comed zip holding deck.json plus a media/ folder.
+
+    course → subtopics → roadmap (topics) → cards, each with an optional stable "id" so importing
+    an updated file updates the same items (and keeps everyone's progress) instead of duplicating.
+
+The same structure comes out of the exporter, so a course can be backed up, shared, edited by
+hand or by an AI, and imported again. See docs/comed-deck.md for the full description.
+"""
+import hashlib
+import io
+import json
+import os
+import re
+import secrets
+import uuid
+import zipfile
+from urllib.parse import unquote
+
+from .common import infer_category_from_tags, next_position, normalize_category
+from .db import MEDIA_DIR, now
+from .emoji_guess import guess_emoji
+
+FORMAT = "comed-deck"
+VERSION = 1
+KINDS = ("disease", "skill", "physiology")
+NOTE_KINDS = ("full", "summary")
+RESOURCE_KINDS = ("guideline", "textbook", "article", "other")
+MEDIA_EXT = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".mp3", ".m4a", ".ogg", ".wav"}
+MAX_TEXT = 100_000
+MAX_CARDS = 20_000
+MAX_ZIP_BYTES = 500 * 1024 * 1024
+CLOZE_NUM = re.compile(r"{{c(\d+)::")
+MEDIA_REF = re.compile(r"(?<![\w/.:-])media/([^\s)\"'<>]+)")
+ABS_MEDIA = re.compile(r"/media/([A-Za-z0-9._-]+)")
+
+
+class DeckError(ValueError):
+    """A problem with the file; .args[0] is a short code, .detail says where."""
+    def __init__(self, code, detail=""):
+        super().__init__(code)
+        self.detail = detail
+
+
+# ------------------------------------------------------------------ reading files
+def detect(path: str) -> str:
+    """'json' | 'comed' | 'apkg' | 'unknown' — from the content, not the file name."""
+    with open(path, "rb") as f:
+        head = f.read(64).lstrip(b"\xef\xbb\xbf \t\r\n")
+    if head.startswith(b"{"):
+        return "json"
+    if zipfile.is_zipfile(path):
+        with zipfile.ZipFile(path) as zf:
+            names = zf.namelist()
+        if any(n.rsplit("/", 1)[-1] == "deck.json" and n.count("/") <= 1 for n in names):
+            return "comed"
+        if any(n in ("collection.anki2", "collection.anki21", "collection.anki21b") for n in names):
+            return "apkg"
+    return "unknown"
+
+
+def read_bundle(path: str, kind: str) -> tuple[dict, dict]:
+    """Returns (deck, media) where media maps 'name.png' -> bytes."""
+    if kind == "json":
+        if os.path.getsize(path) > 50 * 1024 * 1024:
+            raise DeckError("deck_too_large")
+        with open(path, "rb") as f:
+            raw = f.read()
+        return _parse_json(raw), {}
+    with zipfile.ZipFile(path) as zf:
+        infos = zf.infolist()
+        if sum(i.file_size for i in infos) > MAX_ZIP_BYTES:
+            raise DeckError("deck_too_large")
+        deck_name = next(i.filename for i in infos if i.filename.rsplit("/", 1)[-1] == "deck.json" and i.filename.count("/") <= 1)
+        root = deck_name[: -len("deck.json")]
+        deck = _parse_json(zf.read(deck_name))
+        media = {}
+        for i in infos:
+            if i.is_dir() or not i.filename.startswith(root + "media/"):
+                continue
+            name = i.filename[len(root) + len("media/"):]
+            if os.path.splitext(name)[1].lower() in MEDIA_EXT:
+                media[name] = zf.read(i)
+        return deck, media
+
+
+def _parse_json(raw: bytes) -> dict:
+    try:
+        deck = json.loads(raw.decode("utf-8-sig"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as e:
+        raise DeckError("deck_bad_json", str(e)[:120])
+    if not isinstance(deck, dict):
+        raise DeckError("deck_bad_json", "top level must be an object")
+    return deck
+
+
+# ------------------------------------------------------------------ validation
+def _s(v, field, limit=MAX_TEXT, required=False) -> str:
+    if v is None:
+        if required:
+            raise DeckError("deck_missing_field", field)
+        return ""
+    if not isinstance(v, (str, int, float)):
+        raise DeckError("deck_bad_field", field)
+    v = str(v)
+    if len(v) > limit:
+        raise DeckError("deck_field_too_long", field)
+    if required and not v.strip():
+        raise DeckError("deck_missing_field", field)
+    return v
+
+
+def _list(v, field):
+    if v is None:
+        return []
+    if not isinstance(v, list):
+        raise DeckError("deck_bad_field", field)
+    return v
+
+
+def validate(deck: dict) -> dict:
+    """Checks the structure and returns a cleaned copy plus counts. Raises DeckError with where it failed."""
+    if deck.get("format") not in (FORMAT, None):
+        raise DeckError("deck_wrong_format", str(deck.get("format"))[:40])
+    if int(deck.get("version") or 1) > VERSION:
+        raise DeckError("deck_newer_version", str(deck.get("version")))
+    c = deck.get("course") or {}
+    if not isinstance(c, dict):
+        raise DeckError("deck_bad_field", "course")
+    out = {"course": {
+        "id": _s(c.get("id"), "course.id", 120), "name": _s(c.get("name") or c.get("title"), "course.name", 120, True).strip(),
+        "emoji": _s(c.get("emoji") or c.get("icon"), "course.emoji", 16).strip(), "color": _s(c.get("color"), "course.color", 16),
+        "description": _s(c.get("description"), "course.description", 2000),
+    }, "subtopics": []}
+    n_cards = n_topics = 0
+    for i, st in enumerate(_list(deck.get("subtopics"), "subtopics")):
+        where = f"subtopics[{i}]"
+        if not isinstance(st, dict):
+            raise DeckError("deck_bad_field", where)
+        sub = {"id": _s(st.get("id"), f"{where}.id", 120), "name": _s(st.get("name") or st.get("title"), f"{where}.name", 120, True).strip(),
+               "emoji": _s(st.get("emoji") or st.get("icon"), f"{where}.emoji", 16).strip(), "color": _s(st.get("color"), f"{where}.color", 16),
+               "description": _s(st.get("description"), f"{where}.description", 2000),
+               "notes": _notes(st.get("notes"), where), "resources": _resources(st.get("resources"), where),
+               "videos": _videos(st.get("videos"), where), "roadmap": []}
+        for j, tp in enumerate(_list(st.get("roadmap") or st.get("topics"), f"{where}.roadmap")):
+            tw = f"{where}.roadmap[{j}]"
+            if not isinstance(tp, dict):
+                raise DeckError("deck_bad_field", tw)
+            kind = (tp.get("kind") or "disease").strip().lower()
+            topic = {"id": _s(tp.get("id"), f"{tw}.id", 120), "title": _s(tp.get("title") or tp.get("name"), f"{tw}.title", 200, True).strip(),
+                     "kind": kind if kind in KINDS else "disease", "description": _s(tp.get("description"), f"{tw}.description", 4000),
+                     "notes": _notes(tp.get("notes"), tw), "resources": _resources(tp.get("resources"), tw),
+                     "videos": _videos(tp.get("videos"), tw), "cards": []}
+            for k, cd in enumerate(_list(tp.get("cards"), f"{tw}.cards")):
+                cw = f"{tw}.cards[{k}]"
+                if not isinstance(cd, dict):
+                    raise DeckError("deck_bad_field", cw)
+                ctype = (cd.get("type") or "").strip().lower()
+                front = _s(cd.get("front") or cd.get("text") or cd.get("q"), f"{cw}.front", MAX_TEXT, True)
+                if not ctype:
+                    ctype = "cloze" if CLOZE_NUM.search(front) else "basic"
+                if ctype not in ("basic", "cloze"):
+                    raise DeckError("deck_bad_field", f"{cw}.type")
+                if ctype == "cloze" and not CLOZE_NUM.search(front):
+                    raise DeckError("deck_cloze_missing", cw)
+                tags = cd.get("tags") or []
+                if isinstance(tags, str):
+                    tags = tags.split()
+                tags = [str(x).strip().replace(" ", "_") for x in tags if str(x).strip()][:30]
+                fmt = (cd.get("format") or "md").strip().lower()
+                card = {"id": _s(cd.get("id"), f"{cw}.id", 160), "type": ctype, "format": fmt if fmt in ("md", "html") else "md",
+                        "front": front, "back": _s(cd.get("back") or cd.get("a"), f"{cw}.back"),
+                        "extra": _s(cd.get("extra") or cd.get("note"), f"{cw}.extra"), "tags": " ".join(tags),
+                        "category": normalize_category(cd.get("category"), "") or infer_category_from_tags(" ".join(tags), "other")}
+                if ctype == "basic" and not card["back"].strip():
+                    raise DeckError("deck_missing_field", f"{cw}.back")
+                topic["cards"].append(card)
+                n_cards += 1
+            sub["roadmap"].append(topic)
+            n_topics += 1
+        out["subtopics"].append(sub)
+    if not out["subtopics"]:
+        raise DeckError("deck_empty", "subtopics")
+    if n_cards > MAX_CARDS:
+        raise DeckError("deck_too_large", f"{n_cards} cards")
+    out["counts"] = {"subtopics": len(out["subtopics"]), "topics": n_topics, "cards": n_cards}
+    return out
+
+
+def _notes(v, where):
+    out = []
+    for i, n in enumerate(_list(v, f"{where}.notes")):
+        if isinstance(n, str):
+            n = {"body": n}
+        kind = (n.get("kind") or "full").lower()
+        out.append({"kind": kind if kind in NOTE_KINDS else "full", "title": _s(n.get("title"), f"{where}.notes[{i}].title", 200),
+                    "body": _s(n.get("body") or n.get("text"), f"{where}.notes[{i}].body", 500_000, True)})
+    return out
+
+
+def _resources(v, where):
+    out = []
+    for i, r in enumerate(_list(v, f"{where}.resources")):
+        kind = (r.get("kind") or "guideline").lower()
+        year = r.get("year")
+        out.append({"kind": kind if kind in RESOURCE_KINDS else "other", "title": _s(r.get("title"), f"{where}.resources[{i}].title", 300, True),
+                    "organization": _s(r.get("organization"), "organization", 200), "year": int(year) if str(year or "").isdigit() else None,
+                    "url": _s(r.get("url"), f"{where}.resources[{i}].url", 2000), "description": _s(r.get("description"), "description", 2000)})
+    return out
+
+
+def _videos(v, where):
+    out = []
+    for i, x in enumerate(_list(v, f"{where}.videos")):
+        out.append({"title": _s(x.get("title"), f"{where}.videos[{i}].title", 300, True),
+                    "url": _s(x.get("url"), f"{where}.videos[{i}].url", 2000, True), "description": _s(x.get("description"), "description", 2000)})
+    return out
+
+
+# ------------------------------------------------------------------ importing
+class _Media:
+    """Stores media/ files from a bundle and remembers each file's name per course, so a later JSON-only
+    import of the same course still finds "media/ecg.png"."""
+    def __init__(self, files: dict, write: bool, con=None, course_id=None):
+        self.files = files
+        self.write = write
+        self.con = con
+        self.course_id = course_id
+        self.stored = {}
+        self.missing = set()
+        self.count = 0
+
+    def url(self, name: str) -> str | None:
+        for cand in (name, unquote(name)):
+            if cand in self.stored:
+                return self.stored[cand]
+            data = self.files.get(cand)
+            if data is None:
+                if self.con is not None and self.course_id:
+                    row = self.con.execute("SELECT url FROM deck_media WHERE course_id=? AND name=?", (self.course_id, cand)).fetchone()
+                    if row:
+                        self.stored[cand] = row[0]
+                        return row[0]
+                continue
+            ext = os.path.splitext(cand)[1].lower()
+            if ext not in MEDIA_EXT:
+                return None
+            fname = hashlib.sha1(data).hexdigest()[:20] + ext
+            if self.write:
+                path = os.path.join(MEDIA_DIR, fname)
+                if not os.path.exists(path):
+                    with open(path, "wb") as f:
+                        f.write(data)
+            self.count += 1
+            self.stored[cand] = f"/media/{fname}"
+            if self.con is not None and self.course_id:
+                self.con.execute("INSERT OR REPLACE INTO deck_media(course_id, name, url) VALUES (?,?,?)",
+                                 (self.course_id, cand, self.stored[cand]))
+            return self.stored[cand]
+        self.missing.add(name)
+        return None
+
+    def rewrite(self, text: str) -> str:
+        if not text or "media/" not in text:
+            return text
+        return MEDIA_REF.sub(lambda m: self.url(m.group(1)) or m.group(0), text)
+
+
+def import_deck(con, user, deck: dict, media: dict | None = None, mode: str = "course", course_id: int | None = None,
+                dry_run: bool = False) -> dict:
+    """mode 'course': create the course, or update the one with the same course id that you can edit.
+    mode 'into': put the deck's subtopics into an existing course (course_id) you can edit."""
+    from .perms import can_edit, get_course
+    d = validate(deck)
+    stats = {k: {"new": 0, "updated": 0} for k in ("subtopics", "topics", "cards")}
+    warnings = []
+    con.execute("SAVEPOINT deck_import")
+    try:
+        c = d["course"]
+        course = None
+        if mode == "into":
+            course = get_course(con, course_id) if course_id else None
+            if not course or not can_edit(user, course):
+                raise DeckError("course_not_editable")
+        elif c["id"]:
+            for row in con.execute("SELECT * FROM courses WHERE ext_id=? ORDER BY (owner_id=?) DESC, id", (c["id"], user["id"])):
+                if can_edit(user, row):
+                    course = row
+                    break
+        course_new = course is None
+        if course_new:
+            cid = con.execute(
+                "INSERT INTO courses(title, description, icon, color, owner_id, visibility, position, ext_id, created_at, updated_at) "
+                "VALUES (?,?,?,?,?, 'private', ?, ?, ?, ?)",
+                (c["name"], c["description"], c["emoji"] or guess_emoji(c["name"], "📘"), c["color"] or "#0E6B66", user["id"],
+                 next_position(con, "courses", "1=1", ()), c["id"] or _new_id(c["name"]), now(), now())).lastrowid
+            con.execute("INSERT OR IGNORE INTO course_members(user_id, course_id, joined_at, share_progress) VALUES (?,?,?,1)",
+                        (user["id"], cid, now()))
+        else:
+            cid = course["id"]
+            if mode == "course":
+                con.execute("UPDATE courses SET title=?, icon=COALESCE(NULLIF(?, ''), icon), color=COALESCE(NULLIF(?, ''), color), "
+                            "description=CASE WHEN ?!='' THEN ? ELSE description END, updated_at=? WHERE id=?",
+                            (c["name"], c["emoji"], c["color"], c["description"], c["description"], now(), cid))
+        course_icon = (con.execute("SELECT icon FROM courses WHERE id=?", (cid,)).fetchone() or [None])[0]
+        m = _Media(media or {}, write=not dry_run, con=con, course_id=cid)
+        for spos, st in enumerate(d["subtopics"]):
+            sid = _upsert_subtopic(con, cid, st, spos, mode, course_icon, stats)
+            _materials(con, sid, None, st, m)
+            for tpos, tp in enumerate(st["roadmap"]):
+                tid = _upsert_topic(con, cid, sid, tp, tpos, stats)
+                _materials(con, sid, tid, tp, m)
+                for kpos, card in enumerate(tp["cards"]):
+                    _upsert_card(con, cid, tid, card, kpos, m, stats)
+        if m.missing:
+            warnings.append({"code": "deck_media_missing", "detail": ", ".join(sorted(m.missing)[:10])})
+        result = {"course_id": None if dry_run and course_new else cid, "course_new": course_new,
+                  "course": {"name": c["name"], "emoji": c["emoji"] or course_icon}, "stats": stats,
+                  "counts": d["counts"], "media": m.count, "warnings": warnings, "dry_run": dry_run}
+        if dry_run:
+            con.execute("ROLLBACK TO deck_import")
+        else:
+            from .common import rebuild_search_index
+            rebuild_search_index(con)
+        con.execute("RELEASE deck_import")
+        return result
+    except Exception:
+        con.execute("ROLLBACK TO deck_import")
+        con.execute("RELEASE deck_import")
+        raise
+
+
+def _new_id(name: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "-", (name or "").lower()).strip("-")[:40] or "item"
+    return f"{slug}-{secrets.token_hex(3)}"
+
+
+def _upsert_subtopic(con, cid, st, pos, mode, course_icon, stats) -> int:
+    row = None
+    if st["id"]:
+        row = con.execute("SELECT * FROM systems WHERE course_id=? AND ext_id=?", (cid, st["id"])).fetchone()
+    if not row:
+        row = con.execute("SELECT * FROM systems WHERE course_id=? AND lower(name)=lower(?)", (cid, st["name"])).fetchone()
+    icon = st["emoji"] or None
+    if row:
+        con.execute("UPDATE systems SET name=?, icon=COALESCE(?, icon), color=COALESCE(NULLIF(?, ''), color), "
+                    "description=CASE WHEN ?!='' THEN ? ELSE description END, ext_id=COALESCE(?, ext_id)"
+                    + (", position=?" if mode == "course" else "") + " WHERE id=?",
+                    (st["name"], icon, st["color"], st["description"], st["description"], st["id"] or None,
+                     *((pos,) if mode == "course" else ()), row["id"]))
+        stats["subtopics"]["updated"] += 1
+        return row["id"]
+    stats["subtopics"]["new"] += 1
+    position = pos if mode == "course" else next_position(con, "systems", "course_id=?", (cid,))
+    return con.execute(
+        "INSERT INTO systems(course_id, name, icon, color, position, description, ext_id, created_at) VALUES (?,?,?,?,?,?,?,?)",
+        (cid, st["name"], icon or guess_emoji(st["name"], "📘", avoid=course_icon), st["color"] or "#46617A", position,
+         st["description"], st["id"] or _new_id(st["name"]), now())).lastrowid
+
+
+def _upsert_topic(con, cid, sid, tp, pos, stats) -> int:
+    row = None
+    if tp["id"]:
+        row = con.execute("SELECT t.* FROM topics t JOIN systems s ON s.id=t.system_id WHERE s.course_id=? AND t.ext_id=?",
+                          (cid, tp["id"])).fetchone()
+    if not row:
+        row = con.execute("SELECT * FROM topics WHERE system_id=? AND lower(name)=lower(?)", (sid, tp["title"])).fetchone()
+    if row:
+        con.execute("UPDATE topics SET system_id=?, name=?, kind=?, position=?, description=CASE WHEN ?!='' THEN ? ELSE description END, "
+                    "ext_id=COALESCE(?, ext_id) WHERE id=?",
+                    (sid, tp["title"], tp["kind"], pos, tp["description"], tp["description"], tp["id"] or None, row["id"]))
+        stats["topics"]["updated"] += 1
+        return row["id"]
+    stats["topics"]["new"] += 1
+    return con.execute("INSERT INTO topics(system_id, name, unit, kind, position, description, ext_id, created_at) VALUES (?,?,?,?,?,?,?,?)",
+                       (sid, tp["title"], "", tp["kind"], pos, tp["description"], tp["id"] or _new_id(tp["title"]), now())).lastrowid
+
+
+def _upsert_card(con, cid, tid, card, pos, m, stats):
+    front, back, extra = m.rewrite(card["front"]), m.rewrite(card["back"]), m.rewrite(card["extra"])
+    in_course = "SELECT k.* FROM cards k JOIN topics t ON t.id=k.topic_id JOIN systems s ON s.id=t.system_id WHERE s.course_id=? "
+    if card["type"] == "basic":
+        row = con.execute(in_course + "AND k.ext_id=?", (cid, card["id"])).fetchone() if card["id"] else None
+        if not row:
+            row = con.execute("SELECT * FROM cards WHERE topic_id=? AND front=? AND type IN ('basic','anki')", (tid, front)).fetchone()
+        if row:
+            con.execute("UPDATE cards SET topic_id=?, type='basic', format=?, front=?, back=?, extra=?, category=?, tags=?, position=?, "
+                        "ext_id=COALESCE(?, ext_id), updated_at=? WHERE id=?",
+                        (tid, card["format"], front, back, extra, card["category"], card["tags"], pos, card["id"] or None, now(), row["id"]))
+            stats["cards"]["updated"] += 1
+        else:
+            con.execute("INSERT INTO cards(topic_id, type, format, front, back, extra, category, tags, position, source, ext_id, created_at, updated_at) "
+                        "VALUES (?, 'basic', ?,?,?,?,?,?,?, 'json', ?, ?, ?)",
+                        (tid, card["format"], front, back, extra, card["category"], card["tags"], pos, card["id"] or _new_id("card"), now(), now()))
+            stats["cards"]["new"] += 1
+        return
+    # cloze: one card per {{cN::}}, sharing a group
+    nums = sorted({int(n) for n in CLOZE_NUM.findall(front)})
+    existing = {}
+    if card["id"]:
+        existing = {r["cloze_ord"]: r for r in con.execute(in_course + "AND k.ext_id=? AND k.type='cloze'", (cid, card["id"]))}
+    if not existing:
+        existing = {r["cloze_ord"]: r for r in con.execute("SELECT * FROM cards WHERE topic_id=? AND type='cloze' AND front=?", (tid, front))}
+    group = next((r["group_id"] for r in existing.values() if r["group_id"]), None) or uuid.uuid4().hex
+    ext = card["id"] or next((r["ext_id"] for r in existing.values() if r["ext_id"]), None) or _new_id("cloze")
+    for n in nums:
+        if n in existing:
+            con.execute("UPDATE cards SET topic_id=?, format=?, front=?, extra=?, category=?, tags=?, position=?, group_id=?, ext_id=?, updated_at=? "
+                        "WHERE id=?", (tid, card["format"], front, extra, card["category"], card["tags"], pos, group, ext, now(), existing[n]["id"]))
+            stats["cards"]["updated"] += 1
+        else:
+            con.execute("INSERT INTO cards(topic_id, type, format, front, back, extra, cloze_ord, group_id, category, tags, position, source, ext_id, "
+                        "created_at, updated_at) VALUES (?, 'cloze', ?, ?, '', ?, ?, ?, ?, ?, ?, 'json', ?, ?, ?)",
+                        (tid, card["format"], front, extra, n, group, card["category"], card["tags"], pos, ext, now(), now()))
+            stats["cards"]["new"] += 1
+    for n, r in existing.items():
+        if n not in nums:
+            con.execute("DELETE FROM cards WHERE id=?", (r["id"],))
+
+
+def _materials(con, sid, tid, item, m):
+    scope = "topic_id=?" if tid else "system_id=? AND topic_id IS NULL"
+    key = tid if tid else sid
+    for n in item["notes"]:
+        body = m.rewrite(n["body"])
+        row = con.execute(f"SELECT id FROM notes WHERE {scope} AND kind=?", (key, n["kind"])).fetchone()
+        if row:
+            con.execute("UPDATE notes SET title=?, body=?, updated_at=? WHERE id=?", (n["title"], body, now(), row["id"]))
+        else:
+            con.execute("INSERT INTO notes(system_id, topic_id, kind, title, body, updated_at) VALUES (?,?,?,?,?,?)",
+                        (sid, tid, n["kind"], n["title"], body, now()))
+    for r in item["resources"]:
+        row = con.execute(f"SELECT id FROM resources WHERE {scope} AND (url=? AND ?!='' OR title=?)",
+                          (key, r["url"], r["url"], r["title"])).fetchone()
+        vals = (r["kind"], r["title"], r["organization"], r["year"], r["url"], r["description"])
+        if row:
+            con.execute("UPDATE resources SET kind=?, title=?, organization=?, year=?, url=?, description=? WHERE id=?", (*vals, row["id"]))
+        else:
+            con.execute("INSERT INTO resources(system_id, topic_id, kind, title, organization, year, url, description, position, created_at) "
+                        "VALUES (?,?,?,?,?,?,?,?,?,?)", (sid, tid, *vals, next_position(con, "resources", scope, (key,)), now()))
+    for v in item["videos"]:
+        from .routers.content import parse_youtube
+        vid, lst, start = parse_youtube(v["url"])
+        row = con.execute(f"SELECT id FROM videos WHERE {scope} AND url=?", (key, v["url"])).fetchone()
+        if row:
+            con.execute("UPDATE videos SET title=?, description=? WHERE id=?", (v["title"], v["description"], row["id"]))
+        else:
+            con.execute("INSERT INTO videos(system_id, topic_id, title, url, video_id, list_id, start_seconds, description, position, created_at) "
+                        "VALUES (?,?,?,?,?,?,?,?,?,?)", (sid, tid, v["title"], v["url"], vid, lst, start or 0, v["description"],
+                                                       next_position(con, "videos", scope, (key,)), now()))
+
+
+# ------------------------------------------------------------------ exporting
+def _ensure_ext(con, table, row, name):
+    if row["ext_id"]:
+        return row["ext_id"]
+    ext = _new_id(name)
+    con.execute(f"UPDATE {table} SET ext_id=? WHERE id=?", (ext, row["id"]))
+    return ext
+
+
+def export_course(con, course_id: int) -> tuple[dict, set]:
+    """Returns (deck, media file names referenced). Gives items stable ids the first time."""
+    c = con.execute("SELECT * FROM courses WHERE id=?", (course_id,)).fetchone()
+    media = set()
+
+    def track(text):
+        for name in ABS_MEDIA.findall(text or ""):
+            media.add(name)
+        return text or ""
+
+    def mats(sid, tid):
+        scope, key = ("topic_id=?", tid) if tid else ("system_id=? AND topic_id IS NULL", sid)
+        notes = [{"kind": n["kind"], "title": n["title"] or "", "body": track(n["body"])}
+                 for n in con.execute(f"SELECT * FROM notes WHERE {scope} ORDER BY id", (key,))]
+        res = [{k: r[k] for k in ("kind", "title", "organization", "year", "url", "description") if r[k] not in (None, "")}
+               for r in con.execute(f"SELECT * FROM resources WHERE {scope} ORDER BY position, id", (key,))]
+        vids = [{k: v[k] for k in ("title", "url", "description") if v[k]} for v in con.execute(f"SELECT * FROM videos WHERE {scope} ORDER BY position, id", (key,))]
+        out = {}
+        if notes:
+            out["notes"] = notes
+        if res:
+            out["resources"] = res
+        if vids:
+            out["videos"] = vids
+        return out
+
+    deck = {"format": FORMAT, "version": VERSION, "exported_at": now(),
+            "course": {"id": _ensure_ext(con, "courses", c, c["title"]), "name": c["title"], "emoji": c["icon"] or "",
+                       "color": c["color"] or "", "description": c["description"] or ""}, "subtopics": []}
+    for s in con.execute("SELECT * FROM systems WHERE course_id=? ORDER BY position, id", (course_id,)).fetchall():
+        sub = {"id": _ensure_ext(con, "systems", s, s["name"]), "name": s["name"], "emoji": s["icon"] or "", "color": s["color"] or ""}
+        if s["description"]:
+            sub["description"] = s["description"]
+        sub.update(mats(s["id"], None))
+        sub["roadmap"] = []
+        for t in con.execute("SELECT * FROM topics WHERE system_id=? ORDER BY position, id", (s["id"],)).fetchall():
+            tp = {"id": _ensure_ext(con, "topics", t, t["name"]), "title": t["name"], "kind": t["kind"] or "disease"}
+            if t["description"]:
+                tp["description"] = t["description"]
+            tp.update(mats(s["id"], t["id"]))
+            tp["cards"] = []
+            seen_groups = set()
+            for k in con.execute("SELECT * FROM cards WHERE topic_id=? ORDER BY position, id", (t["id"],)).fetchall():
+                if k["type"] == "cloze":
+                    if k["group_id"] in seen_groups:
+                        continue
+                    seen_groups.add(k["group_id"])
+                    ext = k["ext_id"] or _new_id("cloze")
+                    con.execute("UPDATE cards SET ext_id=? WHERE group_id=? AND ext_id IS NULL", (ext, k["group_id"]))
+                    card = {"id": ext, "type": "cloze", "format": k["format"] or "md", "front": track(k["front"])}
+                else:
+                    ext = k["ext_id"] or (f"anki-{k['anki_guid']}-{k['anki_ord'] or 0}" if k["anki_guid"] else _new_id("card"))
+                    if not k["ext_id"]:
+                        con.execute("UPDATE cards SET ext_id=? WHERE id=?", (ext, k["id"]))
+                    card = {"id": ext, "type": "basic", "format": "html" if k["type"] == "anki" else (k["format"] or "md"),
+                            "front": track(k["front"]), "back": track(k["back"])}
+                if k["extra"]:
+                    card["extra"] = track(k["extra"])
+                card["category"] = k["category"] or "other"
+                if k["tags"]:
+                    card["tags"] = k["tags"].split()
+                tp["cards"].append(card)
+            sub["roadmap"].append(tp)
+        deck["subtopics"].append(sub)
+    return deck, media
+
+
+def bundle_zip(deck: dict, media: set) -> bytes:
+    """A .comed file: deck.json with media/ references, plus the media files themselves."""
+    text = json.dumps(deck, ensure_ascii=False, indent=2)
+    text = ABS_MEDIA.sub(lambda m_: f"media/{m_.group(1)}", text)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("deck.json", text)
+        for name in sorted(media):
+            path = os.path.join(MEDIA_DIR, name)
+            if os.path.isfile(path):
+                zf.write(path, f"media/{name}")
+    return buf.getvalue()

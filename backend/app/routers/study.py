@@ -21,19 +21,50 @@ JOINED_CARDS = ("card_id IN (SELECT c.id FROM cards c JOIN topics t ON t.id=c.to
                 "JOIN course_members m ON m.course_id=s.course_id WHERE m.user_id=card_progress.user_id)")
 
 
-def _ordered_system_ids(con, user, first_system=None):
-    """Systems of joined courses: active course first, then the others."""
+def focus_ids(user) -> list[int]:
+    out = []
+    for v in user_settings(user).get("focus_course_ids") or []:
+        try:
+            out.append(int(v))
+        except (TypeError, ValueError):
+            pass
+    return out
+
+
+def course_order(con, user, first_course=None) -> list[int]:
+    """Joined courses in study priority: rotation course, focused courses (in the order picked),
+    the active course, then the rest."""
     from .content import active_course_id
-    active = active_course_id(con, user)
-    rows = con.execute(
-        "SELECT s.id FROM systems s JOIN course_members m ON m.course_id=s.course_id AND m.user_id=? "
-        "JOIN courses c ON c.id=s.course_id ORDER BY CASE WHEN s.course_id=? THEN 0 ELSE 1 END, c.position, c.id, s.position, s.id",
-        (user["id"], active or -1)).fetchall()
-    ids = [r[0] for r in rows]
-    if first_system and first_system in ids:
-        ids.remove(first_system)
-        ids.insert(0, first_system)
+    joined = [r[0] for r in con.execute(
+        "SELECT c.id FROM courses c JOIN course_members m ON m.course_id=c.id AND m.user_id=? ORDER BY c.position, c.id",
+        (user["id"],))]
+    order = []
+    for cid in [first_course, *focus_ids(user), active_course_id(con, user), *joined]:
+        if cid and cid in joined and cid not in order:
+            order.append(cid)
+    return order
+
+
+def _ordered_system_ids(con, user, first_course=None):
+    """Subtopics of joined courses, course by course in study priority."""
+    ids = []
+    for cid in course_order(con, user, first_course):
+        ids += [r[0] for r in con.execute("SELECT id FROM systems WHERE course_id=? ORDER BY position, id", (cid,))]
     return ids
+
+
+def _focus_learn_courses(con, user, settings) -> list[int]:
+    """Focused courses, the one with the fewest new cards learned today first (keeps them balanced)."""
+    fids = [c for c in course_order(con, user) if c in focus_ids(user)]
+    if not fids:
+        return []
+    marks = ",".join("?" * len(fids))
+    learned = dict(con.execute(
+        f"SELECT s.course_id, COUNT(DISTINCT l.card_id) FROM review_log l JOIN cards c ON c.id=l.card_id "
+        f"JOIN topics t ON t.id=c.topic_id JOIN systems s ON s.id=t.system_id "
+        f"WHERE l.user_id=? AND l.was_new=1 AND l.reviewed_at>=? AND s.course_id IN ({marks}) GROUP BY s.course_id",
+        (user["id"], day_start_ts(settings), *fids)).fetchall())
+    return sorted(fids, key=lambda c: (learned.get(c, 0), fids.index(c)))
 
 
 def _ensure_member(con, user, course):
@@ -87,7 +118,8 @@ def _active_rotation(con, user_id):
 # ================================================================= learn ("study from zero")
 @router.get("/study/learn")
 def learn_queue(topic_id: int | None = None, system_id: int | None = None, course_id: int | None = None,
-                size: int | None = None, override: bool = False, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
+                size: int | None = None, override: bool = False, focus: bool = False,
+                user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     settings = user_settings(user)
     size = max(1, min(50, size or int(settings["batch_size"])))
     physio_last = bool(settings.get("physiology_last", True))
@@ -106,9 +138,18 @@ def learn_queue(topic_id: int | None = None, system_id: int | None = None, cours
                 break
         if not topic_id:
             return {"cards": [], "daily_remaining": 0, "remaining_new": 0, "scope": None}
+    if focus and not topic_id and not system_id:
+        for cid in _focus_learn_courses(con, user, settings):
+            for (sid,) in con.execute("SELECT id FROM systems WHERE course_id=? ORDER BY position, id", (cid,)).fetchall():
+                nt = next_topic(system_path(con, user, sid))
+                if nt:
+                    topic_id = nt["id"]
+                    break
+            if topic_id:
+                break
     if not topic_id and not system_id:
         rot = _active_rotation(con, user["id"])
-        candidates = _ordered_system_ids(con, user, rot["system_id"] if rot else None)
+        candidates = _ordered_system_ids(con, user, rot["course_id"] if rot else None)
         for sid in candidates:
             nt = next_topic(system_path(con, user, sid))
             if nt:
@@ -164,7 +205,7 @@ def learn_queue(topic_id: int | None = None, system_id: int | None = None, cours
 # ================================================================= review (spaced repetition)
 @router.get("/study/review")
 def review_queue(topic_id: int | None = None, system_id: int | None = None, course_id: int | None = None,
-                 ahead: int | None = None, limit: int = 200, user=Depends(get_current_user),
+                 ahead: int | None = None, limit: int = 200, focus: bool = False, user=Depends(get_current_user),
                  con=Depends(get_db, scope="function")):
     """ahead=N reviews cards due within the next N days early ("review ahead"), soonest first."""
     settings = user_settings(user)
@@ -178,6 +219,13 @@ def review_queue(topic_id: int | None = None, system_id: int | None = None, cour
     elif course_id:
         require_view(con, user, course_id)
         where, args = "s.course_id=?", [course_id]
+    elif focus and focus_ids(user):
+        fids = focus_ids(user)
+        where, args = f"s.course_id IN ({','.join('?' * len(fids))})", list(fids)
+    # Mixed sessions put focused courses first.
+    order = course_order(con, user)
+    prio = "CASE s.course_id " + " ".join(f"WHEN {int(c)} THEN {i}" for i, c in enumerate(order)) + f" ELSE {len(order)} END" \
+        if order else "0"
     t_now = now()
     base = (f"FROM cards c JOIN topics t ON t.id=c.topic_id JOIN systems s ON s.id=t.system_id "
             f"JOIN card_progress p ON p.card_id=c.id AND p.user_id=? "
@@ -197,7 +245,8 @@ def review_queue(topic_id: int | None = None, system_id: int | None = None, cour
         }
     rows = con.execute(
         f"SELECT {CARD_COLS}, {PROG_COLS} {base} AND p.due <= ? "
-        f"ORDER BY CASE p.state WHEN 'review' THEN 1 ELSE 0 END, p.due LIMIT ?",
+        f"ORDER BY CASE p.state WHEN 'review' THEN 1 ELSE 0 END, "
+        f"CASE WHEN s.course_id IN ({','.join(str(int(c)) for c in focus_ids(user)) or '0'}) THEN 0 ELSE 1 END, {prio}, p.due LIMIT ?",
         [user["id"], *args, t_now, max(1, min(1000, limit))],
     ).fetchall()
     total_due = con.execute(f"SELECT COUNT(*) {base} AND p.due <= ?", [user["id"], *args, t_now]).fetchone()[0]
@@ -422,16 +471,58 @@ def _rotation_view(con, user, rot, settings):
             d["days_total"] = (date.fromisoformat(target_date) - date.fromisoformat(rot["start_date"])).days
         except ValueError:
             pass
-    if rot["system_id"]:
-        s = con.execute("SELECT id, name, name_en, icon, color FROM systems WHERE id=?", (rot["system_id"],)).fetchone()
-        d["system"] = row_to_dict(s)
-        st = system_stats(con, user["id"]).get(rot["system_id"], dict(ZERO))
-        d["stats"] = st
-        days = max(1, d["days_left"] or 1)
-        d["target_per_day"] = math.ceil(st["new"] / days) if st["new"] else 0
-        nt = next_topic(system_path(con, user, rot["system_id"]))
-        d["next_topic"] = {"id": nt["id"], "name": nt["name"], "new": nt["stats"]["new"]} if nt else None
+    d["course"] = None
+    if rot["course_id"]:
+        c = con.execute("SELECT id, title, icon, color FROM courses WHERE id=?", (rot["course_id"],)).fetchone()
+        if c:
+            d["course"] = row_to_dict(c)
+            d["system"] = {"id": c["id"], "name": c["title"], "name_en": c["title"], "icon": c["icon"], "color": c["color"]}
+            st = course_stats(con, user["id"], c["id"])
+            d["stats"] = st
+            days = max(1, d["days_left"] or 1)
+            d["target_per_day"] = math.ceil(st["new"] / days) if st["new"] else 0
+            d["next_topic"] = None
+            for (sid,) in con.execute("SELECT id FROM systems WHERE course_id=? ORDER BY position, id", (c["id"],)).fetchall():
+                nt = next_topic(system_path(con, user, sid))
+                if nt:
+                    d["next_topic"] = {"id": nt["id"], "name": nt["name"], "new": nt["stats"]["new"]}
+                    break
     return d
+
+
+def course_stats(con, uid, course_id) -> dict:
+    out = dict(ZERO)
+    sst = system_stats(con, uid)
+    for (sid,) in con.execute("SELECT id FROM systems WHERE course_id=?", (course_id,)).fetchall():
+        for k, v in sst.get(sid, {}).items():
+            if isinstance(v, (int, float)):
+                out[k] = out.get(k, 0) + v
+    return out
+
+
+def _home_courses(con, user, uid, t_now) -> list[dict]:
+    """Joined courses for Home, focused ones first (in the order picked)."""
+    fids = focus_ids(user)
+    out = []
+    for cid in course_order(con, user):
+        c = con.execute("SELECT id, title, icon, color, visibility FROM courses WHERE id=?", (cid,)).fetchone()
+        st = course_stats(con, uid, cid)
+        due = con.execute(
+            "SELECT COUNT(*) FROM card_progress p JOIN cards k ON k.id=p.card_id JOIN topics t ON t.id=k.topic_id "
+            "JOIN systems s ON s.id=t.system_id WHERE p.user_id=? AND s.course_id=? AND p.state IN ('learning','review','relearning') "
+            "AND p.suspended=0 AND p.due<=?", (uid, cid, t_now)).fetchone()[0]
+        subtopics = con.execute("SELECT COUNT(*) FROM systems WHERE course_id=?", (cid,)).fetchone()[0]
+        out.append({**dict(c), "focused": cid in fids, "due": due, "total": st.get("total", 0), "learned": st.get("learned", 0),
+                    "mature": st.get("mature", 0), "new": st.get("new", 0), "subtopics": subtopics})
+    return out
+
+
+def _focus_bundle(con, user):
+    bid = int(user_settings(user).get("focus_bundle_id") or 0)
+    if not bid:
+        return None
+    b = con.execute("SELECT id, title, icon FROM bundles WHERE id=?", (bid,)).fetchone()
+    return row_to_dict(b) if b else None
 
 
 @router.get("/dashboard")
@@ -459,14 +550,16 @@ def dashboard(user=Depends(get_current_user), con=Depends(get_db, scope="functio
 
     cont = None
     sys_order = []
-    if rot and rot.get("system"):
-        sys_order.append(rot["system"]["id"])
-    last = con.execute(
+    fids = focus_ids(user)
+    if rot and rot.get("course"):
+        sys_order += [r[0] for r in con.execute("SELECT id FROM systems WHERE course_id=? ORDER BY position, id",
+                                                (rot["course"]["id"],))]
+    last = None if fids else con.execute(
         "SELECT t.system_id FROM review_log l JOIN cards c ON c.id=l.card_id JOIN topics t ON t.id=c.topic_id "
         "WHERE l.user_id=? ORDER BY l.id DESC LIMIT 1", (uid,)).fetchone()
     if last:
         sys_order.append(last["system_id"])
-    sys_order += _ordered_system_ids(con, user)
+    sys_order += _ordered_system_ids(con, user)  # focused courses come first here
     seen = set()
     for sid in sys_order:
         if sid in seen:
@@ -474,7 +567,8 @@ def dashboard(user=Depends(get_current_user), con=Depends(get_db, scope="functio
         seen.add(sid)
         nt = next_topic(system_path(con, user, sid))
         if nt:
-            s = con.execute("SELECT id, name, name_en, icon, color FROM systems WHERE id=?", (sid,)).fetchone()
+            s = con.execute("SELECT s.id, s.name, s.name_en, s.icon, s.color, c.id AS course_id, c.title AS course_title, "
+                            "c.icon AS course_icon FROM systems s JOIN courses c ON c.id=s.course_id WHERE s.id=?", (sid,)).fetchone()
             cont = {"topic_id": nt["id"], "topic_name": nt["name"], "new": nt["stats"]["new"],
                     "total": nt["stats"]["total"], "learned": nt["stats"]["learned"], "system": row_to_dict(s)}
             break
@@ -498,6 +592,8 @@ def dashboard(user=Depends(get_current_user), con=Depends(get_db, scope="functio
         "streak": streak,
         "rotation": rot,
         "continue": cont,
+        "courses": _home_courses(con, user, uid, t_now),
+        "focus_bundle": _focus_bundle(con, user),
         "flagged": flagged,
         "ahead_7": ahead_7,
         "course": course,
@@ -544,16 +640,15 @@ def stats(user=Depends(get_current_user), con=Depends(get_db, scope="function"))
             f"JOIN course_members m ON m.course_id=s.course_id AND m.user_id=? "
             f"LEFT JOIN card_progress p ON p.card_id=c.id AND p.user_id=m.user_id GROUP BY c.category", (uid,))
     }
-    sstats = system_stats(con, uid)
-    systems = []
-    for s in con.execute(
-            "SELECT s.id, s.name, s.name_en, s.icon, s.color FROM systems s JOIN course_members m ON m.course_id=s.course_id "
-            "AND m.user_id=? JOIN courses c ON c.id=s.course_id ORDER BY c.position, c.id, s.position, s.id", (uid,)):
-        st = sstats.get(s["id"])
-        if st and st["total"]:
-            systems.append({**dict(s), **st})
+    courses = []
+    for cid in course_order(con, user):
+        st = course_stats(con, uid, cid)
+        if st.get("total"):
+            c = con.execute("SELECT id, title, icon, color FROM courses WHERE id=?", (cid,)).fetchone()
+            courses.append({**dict(c), **st, "focused": cid in focus_ids(user)})
     return {
         "heatmap": activity,
+        "courses": courses,
         "streak": streak,
         "longest_streak": longest,
         "total_reviews": int(totals["n"] or 0),
@@ -562,7 +657,6 @@ def stats(user=Depends(get_current_user), con=Depends(get_db, scope="function"))
         "retention_n": ret["n"],
         "forecast": forecast,
         "by_category": by_cat,
-        "systems": systems,
         "today": today_date(settings),
     }
 
@@ -570,7 +664,8 @@ def stats(user=Depends(get_current_user), con=Depends(get_db, scope="function"))
 # ================================================================= rotations (stase)
 class RotationIn(BaseModel):
     name: str | None = None
-    system_id: int | None = None
+    system_id: int | None = None  # older clients
+    course_id: int | None = None
     start_date: str | None = None
     end_date: str | None = None
     exam_date: str | None = None
@@ -597,13 +692,17 @@ def list_rotations(user=Depends(get_current_user), con=Depends(get_db, scope="fu
 def create_rotation(data: RotationIn, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     if not (data.name or "").strip():
         raise HTTPException(400, "name_required")
-    if data.system_id:
-        view_system(con, user, data.system_id)
+    course_id = data.course_id
+    if not course_id and data.system_id:
+        row = con.execute("SELECT course_id FROM systems WHERE id=?", (data.system_id,)).fetchone()
+        course_id = row[0] if row else None
+    if course_id:
+        require_view(con, user, course_id)
     if data.active is not False:
         con.execute("UPDATE rotations SET active=0 WHERE user_id=?", (user["id"],))
     cur = con.execute(
-        "INSERT INTO rotations(user_id, system_id, name, start_date, end_date, exam_date, active, created_at) VALUES (?,?,?,?,?,?,?,?)",
-        (user["id"], data.system_id, data.name.strip(), _valid_date(data.start_date), _valid_date(data.end_date),
+        "INSERT INTO rotations(user_id, course_id, name, start_date, end_date, exam_date, active, created_at) VALUES (?,?,?,?,?,?,?,?)",
+        (user["id"], course_id, data.name.strip(), _valid_date(data.start_date), _valid_date(data.end_date),
          _valid_date(data.exam_date), 0 if data.active is False else 1, now()),
     )
     return {"id": cur.lastrowid}
@@ -616,10 +715,10 @@ def update_rotation(rid: int, data: RotationIn, user=Depends(get_current_user), 
     fs = data.model_fields_set
     if "name" in fs and data.name:
         con.execute("UPDATE rotations SET name=? WHERE id=?", (data.name.strip(), rid))
-    if "system_id" in fs:
-        if data.system_id:
-            view_system(con, user, data.system_id)
-        con.execute("UPDATE rotations SET system_id=? WHERE id=?", (data.system_id, rid))
+    if "course_id" in fs:
+        if data.course_id:
+            require_view(con, user, data.course_id)
+        con.execute("UPDATE rotations SET course_id=?, system_id=NULL WHERE id=?", (data.course_id, rid))
     for f in ("start_date", "end_date", "exam_date"):
         if f in fs:
             con.execute(f"UPDATE rotations SET {f}=? WHERE id=?", (_valid_date(getattr(data, f)), rid))

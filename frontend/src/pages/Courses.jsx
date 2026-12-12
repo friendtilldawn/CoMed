@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api } from '../api'
 import Icon from '../components/Icon'
+import { FocusPicker, useFocusSetter } from '../components/Focus'
 import { Avatar } from '../components/Social'
 import { Bar, ConfirmButton, Empty, ErrorBox, Field, Modal, Spinner, Tabs } from '../components/ui'
 import { useAuth, useLoad, useT, useToast } from '../context'
@@ -132,6 +133,8 @@ export function Discover() {
         </div>
       </header>
       <p className="muted page-sub">{t('discover_sub')}</p>
+
+      <Packages />
 
       {mine.data?.length > 0 && (
         <section className="stack">
@@ -442,6 +445,11 @@ function CourseAbout({ course, onChanged }) {
           {course.joined && !course.is_owner && <ConfirmButton className="btn btn-ghost" onConfirm={leave} confirmText={t('confirm_leave')}>{t('leave_course')}</ConfirmButton>}
         </div>
         <p className="small muted">{t('copy_course_hint')}</p>
+        <div className="row-actions">
+          <a className="btn btn-ghost btn-small" href={`/api/courses/${course.id}/export?fmt=json`} download><Icon name="download" size={16} /> {t('export_json')}</a>
+          <a className="btn btn-ghost btn-small" href={`/api/courses/${course.id}/export?fmt=comed`} download><Icon name="download" size={16} /> {t('export_comed')}</a>
+        </div>
+        <p className="small muted">{t('export_hint')}</p>
         {(course.is_owner || user.is_admin) && (
           <div className="danger-zone">
             <p className="small muted">{t('delete_course_hint')}</p>
@@ -451,5 +459,69 @@ function CourseAbout({ course, onChanged }) {
       </section>
       <CourseForm open={editing} onClose={() => setEditing(false)} course={course} onSaved={onChanged} />
     </div>
+  )
+}
+
+// ------------------------------------------------------------------ packages (bundles of courses)
+function Packages() {
+  const { t, errorText } = useT()
+  const { user } = useAuth()
+  const toast = useToast()
+  const applyFocus = useFocusSetter()
+  const list = useLoad(() => api.get('/api/bundles'), [])
+  const [picker, setPicker] = useState(false)
+  const focus = async (b) => {
+    try {
+      applyFocus(b.focused ? await api.del('/api/focus') : await api.post(`/api/bundles/${b.id}/focus`))
+      toast(b.focused ? t('focus_cleared') : t('focus_bundle_set', { name: b.title }))
+      list.reload()
+    } catch (e) {
+      toast(errorText(e), 'error')
+    }
+  }
+  if (!list.data?.length && !user.is_admin) {
+    return (
+      <button className="focus-cta" onClick={() => setPicker(true)}>
+        <Icon name="target" size={18} /> <span><b>{t('set_focus')}</b> <span className="small muted">{t('focus_cta_hint')}</span></span>
+        <FocusPicker open={picker} onClose={() => setPicker(false)} />
+      </button>
+    )
+  }
+  return (
+    <section className="stack" id="packages">
+      <div className="week-head">
+        <h2 className="section-title">{t('packages')}</h2>
+        <div className="row-actions">
+          <button className="btn btn-ghost btn-small" onClick={() => setPicker(true)}><Icon name="target" size={16} /> {t('pick_own_focus')}</button>
+          {user.is_admin && <Link className="btn btn-ghost btn-small" to="/admin?tab=bundles"><Icon name="settings" size={16} /> {t('manage_packages')}</Link>}
+        </div>
+      </div>
+      {list.data?.length ? (
+        <div className="bundle-grid">
+          {list.data.map((b) => (
+            <article key={b.id} className={`bundle-card ${b.focused ? 'focused' : ''}`}>
+              <div className="bundle-head">
+                <span className="bundle-icon">{b.icon}</span>
+                <div>
+                  <h3>{b.title}</h3>
+                  {b.description && <p className="small muted">{b.description}</p>}
+                </div>
+              </div>
+              <div className="bundle-courses">
+                {b.courses.map((c) => (
+                  <Link key={c.id} to={`/courses/${c.id}`} className="bundle-course" title={c.title}><span>{c.icon}</span> {c.title}</Link>
+                ))}
+              </div>
+              <button className={`btn btn-small ${b.focused ? 'btn-ghost' : 'btn-primary'}`} onClick={() => focus(b)}>
+                <Icon name={b.focused ? 'check' : 'target'} size={16} /> {b.focused ? t('focusing_now') : t('focus_on_package')}
+              </button>
+            </article>
+          ))}
+        </div>
+      ) : (
+        <p className="small muted">{t('no_packages_admin')}</p>
+      )}
+      <FocusPicker open={picker} onClose={() => setPicker(false)} onSaved={list.reload} />
+    </section>
   )
 }

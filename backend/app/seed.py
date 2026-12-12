@@ -257,7 +257,7 @@ def _kind(name):
 
 
 def seed_content(con, owner_id, outline=True, demo=True):
-    """Create the featured starter course (auto-enrolled for everyone) with systems, outline and demo topic."""
+    """Create the featured starter courses (one per system, auto-joined by everyone) with an outline and a demo topic."""
     if con.execute("SELECT COUNT(*) FROM courses").fetchone()[0]:
         return None
     t = now()
@@ -292,7 +292,10 @@ def seed_content(con, owner_id, outline=True, demo=True):
                 (sid, None, "summary", "Ringkasan Kardiologi", DEMO_SYSTEM_SUMMARY, t),
             )
     con.execute("INSERT OR IGNORE INTO course_members(user_id, course_id, joined_at, share_progress) VALUES (?,?,?,1)", (owner_id, course_id, t))
-    return course_id
+    # Courses are systems: turn the starter curriculum into one featured course per system (units become subtopics).
+    from .migrate_v5 import split_curriculum_courses
+    made = split_curriculum_courses(con).get(course_id) or []
+    return made[0] if made else course_id
 
 
 def _seed_demo(con, sid, tid):

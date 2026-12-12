@@ -30,7 +30,8 @@ function useKeys(handler) {
 }
 
 function scopeParams(sp) {
-  return { topic_id: sp.get('topic_id') || undefined, system_id: sp.get('system_id') || undefined, course_id: sp.get('course_id') || undefined }
+  return { topic_id: sp.get('topic_id') || undefined, system_id: sp.get('system_id') || undefined, course_id: sp.get('course_id') || undefined,
+    focus: sp.get('focus') || undefined }
 }
 
 function exitPath(sp) {

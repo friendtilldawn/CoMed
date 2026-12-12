@@ -8,6 +8,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from starlette.background import BackgroundTask
 
+from ..common import token_hash
 from ..common import (
     SESSION_COOKIE, SESSION_DAYS, clean_settings, create_session, dumps, get_current_user,
     hash_password, public_user, rebuild_search_index, require_admin, user_settings, verify_password,
@@ -180,7 +181,7 @@ def login(data: LoginIn, request: Request, response: Response, con=Depends(get_d
 def logout(request: Request, response: Response, con=Depends(get_db, scope="function")):
     token = request.cookies.get(SESSION_COOKIE)
     if token:
-        con.execute("DELETE FROM sessions WHERE token=?", (token,))
+        con.execute("DELETE FROM sessions WHERE token=?", (token_hash(token),))
     response.delete_cookie(SESSION_COOKIE, path="/")
     return {"ok": True}
 

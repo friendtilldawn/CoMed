@@ -1,9 +1,10 @@
 // Thin fetch wrapper. Errors carry the backend "detail" code so the UI can translate it.
 export class ApiError extends Error {
-  constructor(code, status) {
+  constructor(code, status, detail = '') {
     super(code)
     this.code = code
     this.status = status
+    this.detail = detail // e.g. where in an imported file the problem is
   }
 }
 
@@ -22,11 +23,13 @@ async function request(method, url, body, isForm = false) {
   }
   if (!res.ok) {
     let code = 'request_failed'
+    let detail = ''
     try {
       const j = await res.json()
-      code = typeof j.detail === 'string' ? j.detail : code
+      if (typeof j.detail === 'string') code = j.detail
+      else if (j.detail && typeof j.detail.code === 'string') ({ code, detail = '' } = j.detail)
     } catch {}
-    throw new ApiError(code, res.status)
+    throw new ApiError(code, res.status, detail)
   }
   const ct = res.headers.get('content-type') || ''
   return ct.includes('application/json') ? res.json() : res
@@ -36,6 +39,7 @@ export const api = {
   get: (url) => request('GET', url),
   post: (url, body) => request('POST', url, body ?? {}),
   patch: (url, body) => request('PATCH', url, body ?? {}),
+  put: (url, body) => request('PUT', url, body ?? {}),
   del: (url) => request('DELETE', url),
   form: (url, formData) => request('POST', url, formData, true),
 }

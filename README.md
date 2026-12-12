@@ -31,12 +31,19 @@ The interface switches between **Bahasa Indonesia** and **English**. Notes and c
 - **Card categories built for rotations**: Definition & criteria · Clinical features · Investigations · Treatment · Red flags · Other · Physiology. New cards are taught in that order, so **physiology comes last** (toggle in Settings).
 
 **Courses (like Duolingo)**
-- Content is grouped into **courses** → systems → topics → cards. Each person has an **active course** (switch it from the course page). Reviews still cover every course you've joined, so nothing falls behind.
+- **A course is a system** (Neurologi, Kardiologi, Obsgin, Bedah…). Inside it are **subtopics** (Neuroanatomi, Stroke, Infeksi, Degeneratif…), and inside each subtopic is the **roadmap** of topics (Stroke iskemik, Stroke hemoragik…) with their cards. Stats show progress **by course**.
+- Each person has an **active course** (switch it from the menu or the course page). Reviews still cover every course you've joined, so nothing falls behind.
 - **Featured courses** come from you, the admin (the "provider"). They're official and anyone can join. Mark one as **auto-join** and every current and future account gets it, like the built-in *Kurikulum Koas*.
 - **Private courses**: anything a user creates or imports is visible only to them.
 - **Public courses**: a user can share their course. It shows up under *Shared by the community* in **Discover**, where others can join it, but only the owner can edit it. Anyone can also **make their own copy** of a course to edit freely.
 - **Discover** page: featured courses, community courses, your courses, search, plus buttons to create a course or import an .apkg as a new course.
 - **Leaderboards (on by default)**: in each shared course, members show their XP, cards learned, mastery and streak. There's a weekly and an all-time view. XP is 1–3 per answer (by grade), +5 per new card learned, +1 per correct drill answer. Anyone can hide themselves from a course's board (Leaderboard tab) or for every new course they join (Settings → Privacy), and the admin can switch leaderboards off for the whole server.
+
+**Focus and packages**
+- **Packages** bundle courses, e.g. *Paket Stase Mayor* (IPD, IKA, Obsgin, Bedah) or *Paket UKMPPD* (every system). Admins create them in **Admin → Packages**; they appear at the top of **Discover**.
+- **Focus**: tap *Focus on this* on a package, or pick your own courses (Home → *Set your focus*, or Discover → *Pick my own*). Courses you aren't in yet are joined for you.
+- Focused courses go **first on Home** (in the order you picked), at the top of the course switcher, and first in mixed review sessions. Home gets **Review focus** and **Learn new in focus** buttons; new cards are shared out so the focused course you've studied least today comes next. Reminders suggest a focused topic.
+- A **rotation** (stase) now links to a course: countdown, daily target and next topic for that course on Home.
 
 **Desktop layout**
 - The left menu has five places: **Home, Learn, Review, Discover, Library**. Above them sits your **current course**, which you can switch from a dropdown. Below them, today's goal fills up as you study.
@@ -156,6 +163,19 @@ Snapshot the dataset before upgrading, just in case.
 
 **Coming from the MedStudy name?** The database file is renamed from `medstudy.db` to `comed.db` automatically on first start, and a server name still set to "MedStudy" becomes "CoMed". The Docker image is now `ghcr.io/<your-username>/comed`. Change the `image:` line of the app in TrueNAS (Apps → the app → Edit) once the new build has finished. Your dataset path stays exactly as it is.
 
+### Upgrading to the "one course per system" version (schema 6)
+
+The old starter course **Kurikulum Koas** is split into **one featured course per system** (Kardiologi, Pulmonologi, Bedah, IKA…), each with its outline as placeholder topics, grouped into subtopics by the old unit headings ("Kegawatan kardiovaskular", "Penyakit kardiovaskular kronik", "Dasar ilmu"…). Everyone who was in Kurikulum Koas is in each new course, and the Kardiologi demo cards, notes and progress move along. Systems that already had their own course with real cards (Neurologi, Obsgin) don't get an empty duplicate: their members are added to the real course instead. Packages, focus and active-course settings that pointed at Kurikulum Koas now point at the new courses. New servers start with one course per system too.
+
+### Upgrading to the "courses are systems" version
+
+The database upgrades itself on start-up (schema 5). Your cards, progress, notes and members are kept:
+- A subtopic imported from a 3-level Anki deck and flattened into one level (topics named *"Group › Topic"*) becomes **its own course**, with one subtopic per group. On the CoMed server this turns the *Obstetri & Ginekologi* deck inside *Kurikulum Koas* into an **Obstetri & Ginekologi** course with its 10 subtopics (399 cards, everyone's progress intact).
+- Courses and subtopics still wearing the old import icons (🗂️ / 📚) get a fitting emoji (🧠 Neurologi, 🤰 Obsgin, ⚡ Kejang, 🩸 Perdarahan…). Change any of them from the course or subtopic's edit button. Imports now pick an emoji the same way.
+- Course names that were just the file name (*"Neurologi - CoMed"*) lose the " - CoMed" part.
+- Rotations point at the course of the system they used to point at.
+- Session cookies are now stored **hashed** in the database, and deleted data (such as unsent messages) is **overwritten**, not just marked free. Nobody gets logged out.
+
 ### Upgrading to the invites version
 
 The database upgrades itself on start-up. Three things change for existing servers:
@@ -214,6 +234,16 @@ Trias Beck: {{c1::hipotensi}}, {{c2::JVP ↑}}, {{c3::bunyi jantung menjauh}} | 
 
 Category words accepted: `definisi/definition`, `klinis/clinical`, `penunjang/investigation`, `tatalaksana/treatment`, `redflag/tanda bahaya`, `fisiologi/physiology`, `lainnya/other`.
 
+## CoMed deck files (JSON and .comed)
+
+Besides Anki decks, CoMed has its own format that keeps the whole structure: **course (system) → subtopics → roadmap → cards**, with emojis, card categories, and optional notes, guidelines and videos.
+
+- **Import**: one upload on the Import page takes `.apkg`, `.json` or `.comed`. It works out the type from the file itself and shows a **preview** (what's new, what's updated, missing images) before anything is saved.
+- **Update by re-importing**: give items an `id` and import the edited file again. The same course, subtopics, topics and cards are updated, and everyone's progress is kept. Nothing that's missing from the file is deleted.
+- **Export**: Course → About → *Download JSON* or *Download .comed (with images)*. You get the same format back.
+- **Make decks with AI**: the Import page has a *Copy AI prompt* button. Paste it into ChatGPT or Claude together with your notes and import the JSON it writes.
+- Format reference: [`docs/comed-deck.md`](docs/comed-deck.md); a full example is in [`docs/example-deck.json`](docs/example-deck.json).
+
 ## Anki import notes
 
 - Export from Anki with **File → Export → Anki Deck Package (.apkg)**. Either the "legacy" or the new format works.
@@ -233,12 +263,16 @@ backend/                FastAPI + SQLite (no external database needed)
   app/db.py             schema (tables are created automatically)
   app/scheduler.py      FSRS wrapper
   app/apkg.py           Anki importer (legacy + anki21b, cloze, media)
+  app/deck_json.py      CoMed deck format: detect, validate, import, export
   app/progress.py       path / unlock logic and progress stats
   app/perms.py          who can see / edit each course
   app/routers/courses.py  discover, join, copy, share, leaderboard
   app/routers/admin.py  admin overview, courses, server settings, themes, invites
   app/routers/social.py status, profiles, friends, blocking, messages, faces on the path
   app/routers/notifs.py notification inbox, push subscriptions
+  app/routers/bundles.py packages and focus
+  app/migrate_v5.py     one-time upgrades to "courses are systems" (v5) and one course per system (v6)
+  app/emoji_guess.py    picks an emoji from a course or subtopic name
   app/notify.py         reminders/streak scheduler, Web Push sending
   app/notify_copy.py    everything Kome says (edit freely)
   app/seed.py           systems, topic outline, sample topic
@@ -254,6 +288,7 @@ frontend/               React (Vite), no UI framework; fonts bundled for offline
   src/components/Layout.jsx menu, top bar, bell, profile menu, course switcher
   src/components/SocialPanel.jsx right-hand Socials panel
   src/components/Celebrate.jsx Kome, streak celebration
+  src/components/Focus.jsx focus picker
   public/sw.js          service worker that shows notifications
   src/theme.js          theme engine (accents, custom themes, derived colours)
   src/components/PathView.jsx   the ECG-style system path

@@ -219,11 +219,11 @@ export function Stats() {
 
       <section className="panel">
         <h2 className="section-title">{t('by_system')}</h2>
-        {d.systems.length === 0 ? <p className="muted">{t('no_data_yet')}</p> : (
+        {!d.courses?.length ? <p className="muted">{t('no_data_yet')}</p> : (
           <ul className="sys-bars">
-            {d.systems.map((s) => (
+            {d.courses.map((s) => (
               <li key={s.id}>
-                <Link to={`/systems/${s.id}`}>{s.icon} {systemName(s, lang)}</Link>
+                <Link to={`/courses/${s.id}`}>{s.icon} {s.title}{s.focused && <span className="focus-dot" title={t('in_focus')}><Icon name="target" size={13} /></span>}</Link>
                 <Bar value={s.learned / s.total} color={s.color} label={t('learned')} />
                 <span className="small muted">{pct(s.learned, s.total)}% {t('learned').toLowerCase()} · {pct(s.mature, s.total)}% {t('mature').toLowerCase()}</span>
               </li>
@@ -258,19 +258,25 @@ export function ImportPage() {
   const [sp] = useSearchParams()
   const courses = useLoad(() => api.get('/api/courses'), [])
   const editable = (courses.data || []).filter((c) => c.can_edit)
-  const [mode, setMode] = useState(sp.get('course_id') ? 'auto' : 'course')
+  const [file, setFile] = useState(null)
+  const [kind, setKind] = useState(null) // json | comed | apkg (from the preview)
+  const [mode, setMode] = useState(sp.get('course_id') ? 'into' : 'course')
   const [courseId, setCourseId] = useState(sp.get('course_id') || '')
   const [courseTitle, setCourseTitle] = useState('')
   const [systems, setSystems] = useState([])
   const [systemId, setSystemId] = useState(sp.get('system_id') || '')
   const [topics, setTopics] = useState([])
   const [topicId, setTopicId] = useState('')
-  const [file, setFile] = useState(null)
   const [cat, setCat] = useState('other')
   const [infer, setInfer] = useState(true)
   const [skipRoot, setSkipRoot] = useState(false)
+  const [preview, setPreview] = useState(null)
+  const [previewErr, setPreviewErr] = useState(null)
   const [busy, setBusy] = useState(false)
   const [result, setResult] = useState(null)
+  const isDeck = kind === 'json' || kind === 'comed'
+  // apkg modes: course | auto | system | topic; deck modes: course | into
+  const apkgMode = mode === 'into' ? 'auto' : mode
 
   useEffect(() => {
     if (!courseId) return setSystems([])
@@ -281,22 +287,54 @@ export function ImportPage() {
     api.get(`/api/systems/${systemId}`).then((x) => setTopics(x.topics)).catch(() => setTopics([]))
   }, [systemId])
 
-  const ready = file && !busy && (mode === 'course' || (mode === 'auto' && courseId) || (mode === 'system' && systemId) || (mode === 'topic' && topicId))
+  const needsTarget = isDeck ? mode === 'into' && !courseId
+    : (apkgMode === 'auto' && !courseId) || (apkgMode === 'system' && !systemId) || (apkgMode === 'topic' && !topicId)
+  const formData = (dry) => {
+    const fd = new FormData()
+    fd.append('file', file)
+    fd.append('mode', isDeck || !kind ? mode : apkgMode)
+    fd.append('course_id', courseId)
+    fd.append('course_title', courseTitle)
+    fd.append('system_id', systemId)
+    fd.append('topic_id', topicId)
+    fd.append('default_category', cat)
+    fd.append('infer_tags', infer)
+    fd.append('skip_root', skipRoot)
+    fd.append('dry_run', dry)
+    return fd
+  }
+  // Preview whenever the file or the target changes.
+  useEffect(() => {
+    if (!file) return
+    if (kind && needsTarget) return setPreview(null)
+    let live = true
+    setPreviewErr(null)
+    const h = setTimeout(async () => {
+      try {
+        const r = await api.form('/api/import', formData(true))
+        if (!live) return
+        setKind(r.type)
+        setPreview(r)
+      } catch (e) {
+        if (live) { setPreview(null); setPreviewErr(e) }
+      }
+    }, 200)
+    return () => { live = false; clearTimeout(h) }
+  }, [file, mode, courseId, systemId, topicId, skipRoot, kind && needsTarget]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const pick = (f) => {
+    setFile(f)
+    setKind(null)
+    setPreview(null)
+    setResult(null)
+    if (mode !== 'course' && mode !== 'into') setMode('course')
+  }
   const submit = async () => {
     setBusy(true)
-    setResult(null)
     try {
-      const fd = new FormData()
-      fd.append('file', file)
-      fd.append('mode', mode)
-      fd.append('course_id', courseId)
-      fd.append('course_title', courseTitle)
-      fd.append('system_id', systemId)
-      fd.append('topic_id', topicId)
-      fd.append('default_category', cat)
-      fd.append('infer_tags', infer)
-      fd.append('skip_root', skipRoot)
-      setResult(await api.form('/api/import/apkg', fd))
+      const r = await api.form('/api/import', formData(false))
+      setResult(r)
+      setPreview(null)
       courses.reload()
     } catch (e) {
       toast(errorText(e), 'error')
@@ -304,34 +342,48 @@ export function ImportPage() {
       setBusy(false)
     }
   }
+  const copyPrompt = async () => {
+    try {
+      await navigator.clipboard.writeText(t('deck_ai_prompt'))
+      toast(t('copied'))
+    } catch {
+      window.prompt(t('copy_this'), t('deck_ai_prompt'))
+    }
+  }
   const resultLink = result && (result.course_id ? `/courses/${result.course_id}` : courseId ? `/courses/${courseId}` : null)
+  const modes = isDeck ? ['course', 'into'] : ['course', 'auto', 'system', 'topic']
+  const modeKey = (m) => (isDeck ? `deck_mode_${m}` : `mode_${m}`)
+  const cur = isDeck ? mode : apkgMode
 
   return (
     <div className="page narrow">
       <header className="page-head"><h1>{t('import_title')}</h1></header>
-      <p className="muted page-sub">{t('import_sub')}</p>
+      <p className="muted page-sub">{t('import_sub_any')}</p>
       <div className="panel form">
-        <Field label={t('apkg_file')} hint={t('apkg_hint')}>
-          <input type="file" accept=".apkg,.colpkg" onChange={(e) => setFile(e.target.files?.[0] || null)} />
+        <Field label={t('import_file')} hint={t('import_file_hint')}>
+          <input type="file" accept=".json,.comed,.zip,.apkg,.colpkg,application/json" onChange={(e) => pick(e.target.files?.[0] || null)} />
         </Field>
-        <div className="field">
-          <span className="field-label">{t('import_into')}</span>
-          <div className="radio-cards">
-            {['course', 'auto', 'system', 'topic'].map((m) => (
-              <label key={m} className={mode === m ? 'on' : ''}>
-                <input type="radio" name="mode" checked={mode === m} onChange={() => setMode(m)} />
-                <b>{t('mode_' + m)}</b>
-                <span className="small muted">{t('mode_' + m + '_hint')}</span>
-              </label>
-            ))}
+        {kind && <p className="import-kind"><span className={`pill kind-${kind}`}>{t('kind_' + kind)}</span> {t('kind_' + kind + '_hint')}</p>}
+        {file && (
+          <div className="field">
+            <span className="field-label">{t('import_into')}</span>
+            <div className="radio-cards">
+              {modes.map((m) => (
+                <label key={m} className={cur === m ? 'on' : ''}>
+                  <input type="radio" name="mode" checked={cur === m} onChange={() => setMode(m === 'auto' ? 'into' : m)} />
+                  <b>{t(modeKey(m))}</b>
+                  <span className="small muted">{t(modeKey(m) + '_hint')}</span>
+                </label>
+              ))}
+            </div>
           </div>
-        </div>
-        {mode === 'course' && (
+        )}
+        {file && !isDeck && kind && cur === 'course' && (
           <Field label={t('course_title')} hint={t('course_title_import_hint')}>
             <input value={courseTitle} onChange={(e) => setCourseTitle(e.target.value)} placeholder={file?.name?.replace(/\.(apkg|colpkg)$/i, '') || ''} />
           </Field>
         )}
-        {mode !== 'course' && (
+        {file && cur !== 'course' && (
           <Field label={t('course')} hint={editable.length ? '' : t('no_editable_courses')}>
             <select value={courseId} onChange={(e) => { setCourseId(e.target.value); setSystemId(''); setTopicId('') }}>
               <option value="">—</option>
@@ -339,15 +391,15 @@ export function ImportPage() {
             </select>
           </Field>
         )}
-        {(mode === 'system' || mode === 'topic') && courseId && (
+        {!isDeck && (cur === 'system' || cur === 'topic') && courseId && (
           <Field label={t('system')}>
             <select value={systemId} onChange={(e) => { setSystemId(e.target.value); setTopicId('') }}>
               <option value="">—</option>
-              {systems.map((s) => <option key={s.id} value={s.id}>{s.icon} {s.name}</option>)}
+              {systems.map((x) => <option key={x.id} value={x.id}>{x.icon} {x.name}</option>)}
             </select>
           </Field>
         )}
-        {mode === 'topic' && systemId && (
+        {!isDeck && cur === 'topic' && systemId && (
           <Field label={t('topic')}>
             <select value={topicId} onChange={(e) => setTopicId(e.target.value)}>
               <option value="">—</option>
@@ -355,38 +407,89 @@ export function ImportPage() {
             </select>
           </Field>
         )}
-        {mode === 'auto' && (
-          <label className="check"><input type="checkbox" checked={skipRoot} onChange={(e) => setSkipRoot(e.target.checked)} /> {t('skip_root')}</label>
+        {kind === 'apkg' && (
+          <>
+            {cur === 'auto' && <label className="check"><input type="checkbox" checked={skipRoot} onChange={(e) => setSkipRoot(e.target.checked)} /> {t('skip_root')}</label>}
+            <Field label={t('default_category')}>
+              <select value={cat} onChange={(e) => setCat(e.target.value)}>
+                {CATEGORIES.map((c) => <option key={c} value={c}>{t('cat_' + c)}</option>)}
+              </select>
+            </Field>
+            <label className="check"><input type="checkbox" checked={infer} onChange={(e) => setInfer(e.target.checked)} /> {t('infer_from_tags')}</label>
+          </>
         )}
-        <Field label={t('default_category')}>
-          <select value={cat} onChange={(e) => setCat(e.target.value)}>
-            {CATEGORIES.map((c) => <option key={c} value={c}>{t('cat_' + c)}</option>)}
-          </select>
-        </Field>
-        <label className="check"><input type="checkbox" checked={infer} onChange={(e) => setInfer(e.target.checked)} /> {t('infer_from_tags')}</label>
-        <button className="btn btn-primary btn-lg" disabled={!ready} onClick={submit}>
-          {busy ? t('importing') : t('import_btn')}
+        {previewErr && <p className="notice err">{errorText(previewErr)}</p>}
+        {preview && <ImportPreview p={preview} />}
+        <button className="btn btn-primary btn-lg" disabled={!file || !preview || busy || needsTarget} onClick={submit}>
+          {busy ? t('importing') : preview && preview.type !== 'apkg' && !preview.course_new ? t('import_update_btn') : t('import_btn')}
         </button>
         {busy && <Spinner label={t('import_wait')} />}
       </div>
       {result && (
         <div className="panel import-result">
           <h2>{t('import_done')}</h2>
-          <div className="sheet-stats">
-            <div><b>{result.created}</b><span>{t('imported_new')}</span></div>
-            <div><b>{result.updated}</b><span>{t('imported_updated')}</span></div>
-            <div><b>{result.media}</b><span>{t('media_files')}</span></div>
-            <div><b>{result.skipped}</b><span>{t('skipped')}</span></div>
-          </div>
-          <p className="small muted">{t('decks')}: {result.decks.join(', ')}</p>
+          <ImportCounts p={result} />
+          {result.decks && <p className="small muted">{t('decks')}: {result.decks.join(', ')}</p>}
           <p className="small">{t('import_next')}</p>
           {resultLink && <Link className="btn btn-primary" to={resultLink}>{t('open_course')}</Link>}
         </div>
       )}
-      <div className="panel">
-        <h2 className="section-title">{t('other_ways')}</h2>
-        <p className="small">{t('other_ways_text')}</p>
+      <div className="panel deck-help">
+        <h2 className="section-title">{t('deck_format_title')}</h2>
+        <p className="small">{t('deck_format_text')}</p>
+        <div className="row-actions">
+          <a className="btn btn-ghost btn-small" href="/example-deck.json" download><Icon name="download" size={16} /> {t('deck_example')}</a>
+          <button className="btn btn-ghost btn-small" onClick={copyPrompt}><Icon name="copy" size={16} /> {t('deck_copy_prompt')}</button>
+        </div>
+        <p className="small muted">{t('other_ways_text')}</p>
       </div>
+    </div>
+  )
+}
+
+function ImportCounts({ p }) {
+  const { t } = useT()
+  if (p.type === 'apkg') {
+    return (
+      <div className="sheet-stats">
+        <div><b>{p.created}</b><span>{t('imported_new')}</span></div>
+        <div><b>{p.updated}</b><span>{t('imported_updated')}</span></div>
+        <div><b>{p.media}</b><span>{t('media_files')}</span></div>
+        <div><b>{p.skipped}</b><span>{t('skipped')}</span></div>
+      </div>
+    )
+  }
+  const s = p.stats
+  return (
+    <div className="sheet-stats deck-stats">
+      {['subtopics', 'topics', 'cards'].map((k) => (
+        <div key={k}>
+          <b>{s[k].new}</b>
+          <span>{t('deck_' + k)}</span>
+          <small className={s[k].updated ? 'upd' : ''}>{t('n_updated', { n: s[k].updated })}</small>
+        </div>
+      ))}
+      <div><b>{p.media}</b><span>{t('media_files')}</span></div>
+    </div>
+  )
+}
+
+function ImportPreview({ p }) {
+  const { t } = useT()
+  return (
+    <div className="import-preview">
+      <p className="small muted">{t('preview_label')}</p>
+      {p.type !== 'apkg' && (
+        <p className="preview-course">
+          <span className="preview-emoji">{p.course.emoji || '📘'}</span>
+          <b>{p.course.name}</b>
+          <span className={`pill ${p.course_new ? 'pill-new' : 'pill-amber'}`}>{p.course_new ? t('deck_will_create') : t('deck_will_update')}</span>
+        </p>
+      )}
+      <ImportCounts p={p} />
+      {p.type === 'apkg' && p.decks?.length > 0 && <p className="small muted">{t('decks')}: {p.decks.slice(0, 8).join(', ')}{p.decks.length > 8 ? '…' : ''}</p>}
+      {(p.warnings || []).map((w, i) => <p key={i} className="notice small">{t('err_' + w.code)}: {w.detail}</p>)}
+      {p.type !== 'apkg' && !p.course_new && <p className="small muted">{t('deck_update_explainer')}</p>}
     </div>
   )
 }
