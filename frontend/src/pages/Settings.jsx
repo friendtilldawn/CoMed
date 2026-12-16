@@ -6,9 +6,11 @@ import { ConfirmButton, Field, Modal } from '../components/ui'
 import { ACCENTS } from '../theme'
 import { ThemePreview } from './Admin'
 import { useAuth, useLoad, useT, useToast } from '../context'
-import { Avatar, BANNERS, bannerBg, resizeImage, StatusDot } from '../components/Social'
+import { useViewSwitch } from '../components/Layout'
+import { Avatar, BANNERS, bannerBg, resizeImage, StatusDot, useSocialCounts } from '../components/Social'
 import { Kome } from '../components/Celebrate'
 import { currentSubscription, disablePush, enablePush, pushBlocker } from '../components/push'
+import { resetSwipeTutorial } from '../components/Swipe'
 
 function Section({ id, title, children }) {
   return (
@@ -36,6 +38,8 @@ export default function Settings() {
   const { user, updateMe, logout } = useAuth()
   const toast = useToast()
   const loc = useLocation()
+  const setView = useViewSwitch()
+  const { to_fix: toFix = 0 } = useSocialCounts()
   const s = user.settings
 
   useEffect(() => {
@@ -62,6 +66,7 @@ export default function Settings() {
         <Link to="/import" className="settings-link"><Icon name="upload" /> {t('nav_import')}</Link>
         <Link to="/library" className="settings-link"><Icon name="library" /> {t('nav_library')}</Link>
         <Link to="/search" className="settings-link"><Icon name="search" /> {t('nav_search')}</Link>
+        {(toFix > 0 || user.is_admin) && <Link to="/fix" className="settings-link"><Icon name="flag" /> {t('nav_fix')}{toFix > 0 && <span className="badge">{toFix}</span>}</Link>}
         {user.is_admin && <Link to="/admin" className="settings-link"><Icon name="shield" /> {t('nav_admin')}</Link>}
       </nav>
 
@@ -69,6 +74,11 @@ export default function Settings() {
         <ProfileLook />
         <Field label={t('display_name')}>
           <input defaultValue={user.display_name} onBlur={(e) => e.target.value !== user.display_name && updateMe({ display_name: e.target.value })} />
+        </Field>
+        <Field label={t('email')} hint={t('email_hint')}>
+          <input type="email" key={user.email} defaultValue={user.email} autoCapitalize="none" spellCheck={false}
+            onBlur={(e) => e.target.value.trim().toLowerCase() !== user.email && e.target.value.trim() &&
+              updateMe({ email: e.target.value }).then(() => toast(t('saved'))).catch((err) => { e.target.value = user.email; toast(errorText(err), 'error') })} />
         </Field>
         <div className="field">
           <span className="field-label">{t('language')}</span>
@@ -87,32 +97,22 @@ export default function Settings() {
 
       <Section title={t('study_settings')}>
         <div className="form-row">
-          <Field label={t('cards_per_batch')} hint={t('batch_hint')}>
-            <input type="number" min={2} max={30} key={'batch_size-' + s.batch_size} defaultValue={s.batch_size} onBlur={(e) => Number(e.target.value) !== s.batch_size && setSetting('batch_size', Number(e.target.value))} />
-          </Field>
-          <Field label={t('daily_new_limit')}>
+          <Field label={t('daily_new_limit')} hint={t('daily_new_limit_hint')}>
             <input type="number" min={0} max={500} key={'daily_new_limit-' + s.daily_new_limit} defaultValue={s.daily_new_limit} onBlur={(e) => Number(e.target.value) !== s.daily_new_limit && setSetting('daily_new_limit', Number(e.target.value))} />
           </Field>
-        </div>
-        <div className="form-row">
           <Field label={t('daily_goal')} hint={t('daily_goal_hint')}>
             <input type="number" min={5} max={2000} key={'daily_goal-' + s.daily_goal} defaultValue={s.daily_goal} onBlur={(e) => Number(e.target.value) !== s.daily_goal && setSetting('daily_goal', Number(e.target.value))} />
           </Field>
-          <RetentionField value={s.desired_retention} onCommit={(v) => setSetting('desired_retention', v)} />
         </div>
-        <Toggle checked={s.lock_progression} onChange={(v) => setSetting('lock_progression', v)} label={t('lock_progression')} hint={t('lock_progression_hint')} />
-        <Toggle checked={s.physiology_last} onChange={(v) => setSetting('physiology_last', v)} label={t('physiology_last')} hint={t('physiology_last_hint')} />
-        <Toggle checked={s.shuffle_quiz} onChange={(v) => setSetting('shuffle_quiz', v)} label={t('shuffle_quiz')} />
-        <div className="form-row">
-          <Field label={t('timezone')}>
-            <select value={s.timezone} onChange={(e) => setSetting('timezone', e.target.value)}>
-              {['Asia/Jakarta', 'Asia/Makassar', 'Asia/Jayapura', 'Asia/Singapore', 'Europe/London', 'UTC'].map((z) => <option key={z}>{z}</option>)}
-            </select>
-          </Field>
-          <Field label={t('day_start_hour')} hint={t('day_start_hint')}>
-            <input type="number" min={0} max={12} key={'day_start_hour-' + s.day_start_hour} defaultValue={s.day_start_hour} onBlur={(e) => Number(e.target.value) !== s.day_start_hour && setSetting('day_start_hour', Number(e.target.value))} />
-          </Field>
-        </div>
+        <Field label={t('timezone')}>
+          <select value={s.timezone} onChange={(e) => setSetting('timezone', e.target.value)}>
+            {['Asia/Jakarta', 'Asia/Makassar', 'Asia/Jayapura', 'Asia/Singapore', 'Europe/London', 'UTC'].map((z) => <option key={z}>{z}</option>)}
+          </select>
+        </Field>
+        <Toggle checked={s.swipe_rate !== false} onChange={(v) => setSetting('swipe_rate', v)} label={t('swipe_rate')} hint={t('swipe_rate_hint')} />
+        {s.swipe_rate !== false && (
+          <button className="btn btn-ghost btn-small swipe-again" onClick={() => { resetSwipeTutorial(); toast(t('swipe_tut_reset')) }}>{t('swipe_tut_again')}</button>
+        )}
       </Section>
 
       <Section id="rotations" title={t('rotations')}>
@@ -125,9 +125,6 @@ export default function Settings() {
 
       <Section id="socials" title={t('socials_settings')}>
         <SocialSettings />
-      </Section>
-
-      <Section title={t('privacy')}>
         <Toggle checked={s.share_progress_default} onChange={(v) => setSetting('share_progress_default', v)} label={t('share_default')} hint={t('share_default_hint')} />
       </Section>
 
@@ -138,40 +135,28 @@ export default function Settings() {
           <Icon name="right" />
         </Link>
       )}
+      {(user.is_admin || user.viewing_as_user) && (
+        <button className="panel admin-link" onClick={() => setView(!user.viewing_as_user)}>
+          <Icon name="eye" size={22} />
+          <span><b>{user.viewing_as_user ? t('user_view_exit') : t('user_view_enter')}</b><span className="small muted">{t('user_view_hint')}</span></span>
+          <Icon name="right" />
+        </button>
+      )}
 
-      <Section title={t('data')}>
-        <div className="row-actions">
-          <Link to="/import" className="btn btn-ghost"><Icon name="upload" size={18} /> {t('import_apkg')}</Link>
-          {user.is_admin && (
-            <a className="btn btn-ghost" href="/api/admin/backup"><Icon name="download" size={18} /> {t('download_backup')}</a>
-          )}
-        </div>
-        <p className="small muted">{t('backup_hint')}</p>
-      </Section>
-
-      <Section title={t('shortcuts')}>
-        <dl className="shortcuts small">
-          <dt><kbd>Space</kbd></dt><dd>{t('sc_reveal')}</dd>
-          <dt><kbd>1</kbd>–<kbd>4</kbd></dt><dd>{t('sc_grade')}</dd>
-          <dt><kbd>U</kbd></dt><dd>{t('undo')}</dd>
-          <dt><kbd>F</kbd></dt><dd>{t('flag')}</dd>
-          <dt><kbd>←</kbd> <kbd>→</kbd></dt><dd>{t('sc_nav')}</dd>
-          <dt><kbd>Esc</kbd></dt><dd>{t('close')}</dd>
-        </dl>
-      </Section>
+      <div className="desk-only">
+        <Section title={t('shortcuts')}>
+          <dl className="shortcuts small">
+            <dt><kbd>Space</kbd> / <kbd>Enter</kbd></dt><dd>{t('sc_reveal')}</dd>
+            <dt><kbd>1</kbd>–<kbd>4</kbd></dt><dd>{t('sc_grade')}</dd>
+            <dt><kbd>S</kbd></dt><dd>{t('skip_card')}</dd>
+            <dt><kbd>U</kbd></dt><dd>{t('undo')}</dd>
+            <dt><kbd>F</kbd></dt><dd>{t('flag')}</dd>
+            <dt><kbd>←</kbd> <kbd>→</kbd></dt><dd>{t('sc_nav')}</dd>
+            <dt><kbd>Esc</kbd></dt><dd>{t('close')}</dd>
+          </dl>
+        </Section>
+      </div>
     </div>
-  )
-}
-
-function RetentionField({ value, onCommit }) {
-  const { t } = useT()
-  const [v, setV] = useState(value)
-  useEffect(() => setV(value), [value])
-  const commit = () => v !== value && onCommit(v)
-  return (
-    <Field label={`${t('desired_retention')}: ${Math.round(v * 100)}%`} hint={t('retention_hint')}>
-      <input type="range" min={0.8} max={0.97} step={0.01} value={v} onChange={(e) => setV(Number(e.target.value))} onPointerUp={commit} onKeyUp={commit} onBlur={commit} />
-    </Field>
   )
 }
 
@@ -328,7 +313,7 @@ function Appearance({ settings: s, setSetting }) {
             ))}
           </div>
         )}
-        {custom && <button className="btn btn-small btn-ghost" onClick={() => setSetting('custom_theme_id', 0)}>{t('use_default_theme')}</button>}
+        {custom ? <button className="btn btn-small btn-ghost" onClick={() => setSetting('custom_theme_id', 0)}>{t('use_default_theme')}</button> : null}
       </div>
     </div>
   )

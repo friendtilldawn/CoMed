@@ -73,26 +73,39 @@ function md(text) {
   return renderMarkdown(text).html
 }
 
+const CALLOUT_LABEL = { note: 'Note', tip: 'Tip', pearl: 'Pearl', warning: 'Warning', redflag: 'Red flag', important: 'Important', caution: 'Caution' }
+
+/** Markdown card text -> plain HTML for the visual editor (callouts kept, no table wrappers or heading ids). */
+export function markdownToHtml(text) {
+  if (!text) return ''
+  let html = marked.parse(text)
+  html = html.replace(/<blockquote>\s*<p>\[!(\w+)\]\s*(?:<br\s*\/?>)?\s*/gi, (m, kind) => {
+    const k = kind.toLowerCase()
+    if (!CALLOUT_KINDS.includes(k)) return m
+    return `<blockquote class="callout callout-${k}"><p class="callout-title">${CALLOUT_LABEL[k] || k}</p><p>`
+  })
+  return sanitize(html.replace(/<p>\s*<\/p>/g, '')).trim()
+}
+
 /** HTML for one face of a card. side: 'front' | 'back' (back includes the question). */
 export function cardHtml(card, side) {
   if (!card) return ''
-  if (card.format === 'html') {
+  const body = (text) => (card.format === 'html' ? sanitize(text || '') : md(text))
+  const extra = () => (card.extra ? `<div class="card-extra">${body(card.extra)}</div>` : '')
+  if (card.format === 'html' && card.type !== 'basic' && card.type !== 'cloze') {
+    // Anki notes: the answer side may already include the question.
     if (side === 'front') return sanitize(card.front)
-    if (card.back_has_front) return sanitize(card.back)
-    return sanitize(card.front) + '<hr class="answer-rule">' + sanitize(card.back)
+    if (card.back_has_front) return sanitize(card.back) + extra()
+    return sanitize(card.front) + '<hr class="answer-rule">' + sanitize(card.back) + extra()
   }
   if (card.type === 'cloze') {
     const n = card.cloze_ord
-    if (side === 'front') return md(renderCloze(card.front, n, false))
-    let a = md(renderCloze(card.front, n, true))
-    if (card.extra) a += `<div class="card-extra">${md(card.extra)}</div>`
-    return a
+    if (side === 'front') return body(renderCloze(card.front, n, false))
+    return body(renderCloze(card.front, n, true)) + extra()
   }
-  const front = md(card.front)
+  const front = body(card.front)
   if (side === 'front') return front
-  let back = md(card.back)
-  if (card.extra) back += `<div class="card-extra">${md(card.extra)}</div>`
-  return `${front}<hr class="answer-rule">${back}`
+  return `${front}<hr class="answer-rule">${body(card.back)}${extra()}`
 }
 
 /** One-line plain preview for lists. */

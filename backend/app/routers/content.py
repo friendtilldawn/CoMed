@@ -12,6 +12,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from ..common import (
+    parse_skdi,
     fts_query, get_current_user, index_item, next_position, strip_markdown, unindex_item,
 )
 from ..db import FILES_DIR, MEDIA_DIR, get_db, now, row_to_dict, rows_to_list
@@ -193,6 +194,7 @@ class TopicIn(BaseModel):
     name_en: str | None = None
     unit: str | None = None
     kind: str | None = None
+    skdi: str | None = None  # '' clears it
     description: str | None = None
 
 
@@ -209,9 +211,9 @@ def create_topic(data: TopicIn, user=Depends(get_current_user), con=Depends(get_
     edit_system(con, user, data.system_id)
     kind = data.kind if data.kind in ("disease", "physiology", "skill", "general") else "disease"
     cur = con.execute(
-        "INSERT INTO topics(system_id, name, name_en, unit, kind, description, position, created_at) VALUES (?,?,?,?,?,?,?,?)",
+        "INSERT INTO topics(system_id, name, name_en, unit, kind, description, position, created_at, skdi) VALUES (?,?,?,?,?,?,?,?,?)",
         (data.system_id, data.name.strip(), (data.name_en or "").strip(), (data.unit or "").strip(), kind,
-         data.description or "", next_position(con, "topics", "system_id=?", (data.system_id,)), now()),
+         data.description or "", next_position(con, "topics", "system_id=?", (data.system_id,)), now(), parse_skdi(data.skdi)),
     )
     _index_topic(con, cur.lastrowid)
     return {"id": cur.lastrowid}
@@ -259,6 +261,8 @@ def update_topic(topic_id: int, data: TopicIn, user=Depends(get_current_user), c
             con.execute(f"UPDATE topics SET {field}=? WHERE id=?", (v.strip() if field != "description" else v, topic_id))
     if data.kind in ("disease", "physiology", "skill", "general"):
         con.execute("UPDATE topics SET kind=? WHERE id=?", (data.kind, topic_id))
+    if data.skdi is not None:
+        con.execute("UPDATE topics SET skdi=? WHERE id=?", (parse_skdi(data.skdi), topic_id))
     if data.system_id and data.system_id != current["system_id"]:
         edit_system(con, user, data.system_id)
         con.execute("UPDATE topics SET system_id=?, position=? WHERE id=?",
@@ -319,6 +323,7 @@ def notes_read(topic_id: int, data: FlagIn, user=Depends(get_current_user), con=
 
 # ================================================================= notes
 class NoteIn(BaseModel):
+    course_id: int | None = None  # a note for the whole course (no subtopic)
     system_id: int | None = None
     topic_id: int | None = None
     kind: str | None = None
@@ -335,8 +340,31 @@ def _note_context(con, note):
     else:
         d["topic"] = None
         sid = note["system_id"]
-    d["system"] = row_to_dict(con.execute("SELECT id, name, name_en, icon, color FROM systems WHERE id=?", (sid,)).fetchone())
+    d["system"] = row_to_dict(con.execute("SELECT id, name, name_en, icon, color FROM systems WHERE id=?", (sid,)).fetchone()) if sid else None
+    cid = note["course_id"] or (d["system"] and con.execute("SELECT course_id FROM systems WHERE id=?", (sid,)).fetchone()[0])
+    d["course"] = row_to_dict(con.execute("SELECT id, title, icon, color FROM courses WHERE id=?", (cid,)).fetchone()) if cid else None
     return d
+
+
+def _scope(con, user, course_id, system_id, topic_id):
+    """Where a new note/guideline/video goes: a topic, a subtopic, or the whole course. Checks edit rights."""
+    if topic_id:
+        system_id = _get(con, "topics", topic_id)["system_id"]
+    if system_id:
+        c = edit_system(con, user, system_id)
+        return system_id, c["id"]
+    if course_id:
+        require_edit(con, user, course_id)
+        return None, course_id
+    raise HTTPException(400, "scope_required")
+
+
+def _scope_sql(alias: str, course_id: int | None, system_id: int | None, topic_id: int | None):
+    if topic_id:
+        return f"{alias}topic_id=?", (topic_id,)
+    if system_id:
+        return f"{alias}system_id=? AND {alias}topic_id IS NULL", (system_id,)
+    return f"{alias}course_id=? AND {alias}system_id IS NULL", (course_id,)
 
 
 @router.get("/api/notes/{note_id}")
@@ -349,16 +377,11 @@ def get_note(note_id: int, user=Depends(get_current_user), con=Depends(get_db, s
 
 @router.post("/api/notes")
 def create_note(data: NoteIn, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
-    system_id = data.system_id
-    if data.topic_id:
-        system_id = _get(con, "topics", data.topic_id)["system_id"]
-    if not system_id:
-        raise HTTPException(400, "scope_required")
-    edit_system(con, user, system_id)
+    system_id, course_id = _scope(con, user, data.course_id, data.system_id, data.topic_id)
     kind = data.kind if data.kind in ("full", "summary", "other") else "full"
     cur = con.execute(
-        "INSERT INTO notes(system_id, topic_id, kind, title, body, updated_at, updated_by) VALUES (?,?,?,?,?,?,?)",
-        (system_id, data.topic_id, kind, (data.title or "").strip(), data.body or "", now(), user["id"]),
+        "INSERT INTO notes(course_id, system_id, topic_id, kind, title, body, updated_at, updated_by) VALUES (?,?,?,?,?,?,?,?)",
+        (course_id, system_id, data.topic_id, kind, (data.title or "").strip(), data.body or "", now(), user["id"]),
     )
     index_item(con, "note", cur.lastrowid, data.title or "", strip_markdown(data.body or ""))
     return {"id": cur.lastrowid}
@@ -408,14 +431,15 @@ def _save_upload(upload: UploadFile, folder: str, allowed_ext: tuple) -> tuple[s
 
 @router.get("/api/resources")
 def list_resources(kind: str | None = None, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
-    q = ("SELECT r.*, s.name AS system_name, s.icon AS system_icon, t.name AS topic_name FROM resources r "
-         "JOIN systems s ON s.id=r.system_id LEFT JOIN topics t ON t.id=r.topic_id "
-         "WHERE s.course_id IN (SELECT course_id FROM course_members WHERE user_id=?)")
+    q = ("SELECT r.*, s.name AS system_name, s.icon AS system_icon, t.name AS topic_name, c.title AS course_title, c.icon AS course_icon "
+         "FROM resources r LEFT JOIN systems s ON s.id=r.system_id LEFT JOIN topics t ON t.id=r.topic_id "
+         "JOIN courses c ON c.id=r.course_id "
+         "WHERE r.course_id IN (SELECT course_id FROM course_members WHERE user_id=?)")
     args = (user["id"],)
     if kind in RESOURCE_KINDS:
         q += " AND r.kind=?"
         args = (user["id"], kind)
-    q += " ORDER BY s.position, r.system_id, r.topic_id IS NOT NULL, r.position, r.id"
+    q += " ORDER BY c.position, r.course_id, r.system_id IS NOT NULL, s.position, r.system_id, r.topic_id IS NOT NULL, r.position, r.id"
     return rows_to_list(con.execute(q, args))
 
 
@@ -429,26 +453,23 @@ def create_resource(
     description: str = Form(""),
     system_id: str = Form(""),
     topic_id: str = Form(""),
+    course_id: str = Form(""),
     file: UploadFile | None = File(None),
     user=Depends(get_current_user),
     con=Depends(get_db, scope="function"),
 ):
-    sid = int(system_id) if system_id else None
     tid = int(topic_id) if topic_id else None
-    if tid:
-        sid = _get(con, "topics", tid)["system_id"]
-    if not sid:
-        raise HTTPException(400, "scope_required")
-    edit_system(con, user, sid)
+    sid, cid = _scope(con, user, int(course_id) if course_id else None, int(system_id) if system_id else None, tid)
+    where, wargs = _scope_sql("", cid, sid, tid)
     file_name = file_orig = None
     if file is not None and file.filename:
         file_name, file_orig = _save_upload(file, FILES_DIR, (".pdf", ".epub", ".png", ".jpg", ".jpeg", ".docx", ".pptx"))
     cur = con.execute(
-        "INSERT INTO resources(system_id, topic_id, kind, title, organization, year, url, file_name, file_orig, description, position, created_at)"
-        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-        (sid, tid, kind if kind in RESOURCE_KINDS else "other", title.strip(), organization.strip(),
+        "INSERT INTO resources(course_id, system_id, topic_id, kind, title, organization, year, url, file_name, file_orig, description, position, created_at)"
+        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (cid, sid, tid, kind if kind in RESOURCE_KINDS else "other", title.strip(), organization.strip(),
          int(year) if year.strip().isdigit() else None, url.strip(), file_name, file_orig, description,
-         next_position(con, "resources", "system_id=? AND topic_id IS ?", (sid, tid)), now()),
+         next_position(con, "resources", where, wargs), now()),
     )
     index_item(con, "resource", cur.lastrowid, title, f"{organization} {description}")
     return {"id": cur.lastrowid}
@@ -551,6 +572,7 @@ def parse_youtube(url: str) -> tuple[str | None, str | None, int]:
 
 
 class VideoIn(BaseModel):
+    course_id: int | None = None
     system_id: int | None = None
     topic_id: int | None = None
     title: str | None = None
@@ -563,28 +585,28 @@ class VideoIn(BaseModel):
 @router.get("/api/videos")
 def list_videos(user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     return rows_to_list(con.execute(
-        "SELECT v.*, s.name AS system_name, s.icon AS system_icon, t.name AS topic_name FROM videos v "
-        "JOIN systems s ON s.id=v.system_id LEFT JOIN topics t ON t.id=v.topic_id "
-        "WHERE s.course_id IN (SELECT course_id FROM course_members WHERE user_id=?) "
-        "ORDER BY s.position, v.system_id, v.topic_id IS NOT NULL, v.position, v.id", (user["id"],)))
+        "SELECT v.*, s.name AS system_name, s.icon AS system_icon, t.name AS topic_name, c.title AS course_title, c.icon AS course_icon "
+        "FROM videos v LEFT JOIN systems s ON s.id=v.system_id LEFT JOIN topics t ON t.id=v.topic_id "
+        "JOIN courses c ON c.id=v.course_id "
+        "WHERE v.course_id IN (SELECT course_id FROM course_members WHERE user_id=?) "
+        "ORDER BY c.position, v.course_id, v.system_id IS NOT NULL, s.position, v.system_id, v.topic_id IS NOT NULL, v.position, v.id",
+        (user["id"],)))
 
 
 @router.post("/api/videos")
 def create_video(data: VideoIn, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
-    sid = data.system_id
-    if data.topic_id:
-        sid = _get(con, "topics", data.topic_id)["system_id"]
-    if not sid or not (data.url or "").strip():
+    if not (data.url or "").strip():
         raise HTTPException(400, "url_required")
-    edit_system(con, user, sid)
+    sid, cid = _scope(con, user, data.course_id, data.system_id, data.topic_id)
+    where, wargs = _scope_sql("", cid, sid, data.topic_id)
     vid, lst, start = parse_youtube(data.url)
     title = (data.title or "").strip() or "Video"
     cur = con.execute(
-        "INSERT INTO videos(system_id, topic_id, title, url, video_id, list_id, start_seconds, channel, description, position, created_at)"
-        " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-        (sid, data.topic_id, title, data.url.strip(), vid, lst,
+        "INSERT INTO videos(course_id, system_id, topic_id, title, url, video_id, list_id, start_seconds, channel, description, position, created_at)"
+        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+        (cid, sid, data.topic_id, title, data.url.strip(), vid, lst,
          data.start_seconds if data.start_seconds is not None else start, (data.channel or "").strip(),
-         data.description or "", next_position(con, "videos", "system_id=? AND topic_id IS ?", (sid, data.topic_id)), now()),
+         data.description or "", next_position(con, "videos", where, wargs), now()),
     )
     index_item(con, "video", cur.lastrowid, title, f"{data.channel or ''} {data.description or ''}")
     return {"id": cur.lastrowid, "video_id": vid}
@@ -678,8 +700,9 @@ def search(q: str = "", user=Depends(get_current_user), con=Depends(get_db, scop
                 continue
             item.update({"topic_id": c["topic_id"], "context": f"{c['icon'] or ''} {c['system_name']} › {c['topic_name']}"})
         elif kind == "note":
-            n = con.execute("SELECT n.topic_id, s.course_id, t.name AS topic_name, s.name AS system_name, s.icon FROM notes n "
-                            "JOIN systems s ON s.id=n.system_id LEFT JOIN topics t ON t.id=n.topic_id WHERE n.id=?", (rid,)).fetchone()
+            n = con.execute("SELECT n.topic_id, n.course_id, t.name AS topic_name, COALESCE(s.name, c.title) AS system_name, "
+                            "COALESCE(s.icon, c.icon) AS icon FROM notes n JOIN courses c ON c.id=n.course_id "
+                            "LEFT JOIN systems s ON s.id=n.system_id LEFT JOIN topics t ON t.id=n.topic_id WHERE n.id=?", (rid,)).fetchone()
             if not n or n["course_id"] not in joined:
                 continue
             item["context"] = f"{n['icon'] or ''} {n['system_name'] or ''}" + (f" › {n['topic_name']}" if n["topic_name"] else "")
@@ -690,7 +713,8 @@ def search(q: str = "", user=Depends(get_current_user), con=Depends(get_db, scop
             item["context"] = f"{t['icon'] or ''} {t['system_name']}"
         elif kind in ("resource", "video"):
             table = "resources" if kind == "resource" else "videos"
-            x = con.execute(f"SELECT x.*, s.course_id, s.name AS system_name, s.icon FROM {table} x JOIN systems s ON s.id=x.system_id WHERE x.id=?", (rid,)).fetchone()
+            x = con.execute(f"SELECT x.*, COALESCE(s.name, c.title) AS system_name, COALESCE(s.icon, c.icon) AS icon FROM {table} x "
+                            f"JOIN courses c ON c.id=x.course_id LEFT JOIN systems s ON s.id=x.system_id WHERE x.id=?", (rid,)).fetchone()
             if not x or x["course_id"] not in joined:
                 continue
             item.update({"system_id": x["system_id"], "topic_id": x["topic_id"], "url": x["url"],

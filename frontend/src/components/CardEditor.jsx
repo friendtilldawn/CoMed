@@ -1,17 +1,15 @@
-import { useEffect, useRef, useState } from 'react'
+// Card editing: the fields (shared by the full-screen editor and the quick pop-up used while studying).
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../api'
 import { useT, useToast } from '../context'
-import { cardHtml } from '../render'
+import { cardHtml, markdownToHtml } from '../render'
 import { CATEGORIES, clozeNumbers } from '../util'
 import Icon from './Icon'
+import RichEditor from './RichEditor'
 import { CategoryChip, Field, Modal } from './ui'
+import { uploadImage } from './upload'
 
-export async function uploadImage(file) {
-  const fd = new FormData()
-  fd.append('file', file)
-  const r = await api.form('/api/media', fd)
-  return r.url
-}
+export { uploadImage }
 
 function insertAt(el, value, setValue, text) {
   const start = el?.selectionStart ?? value.length
@@ -26,6 +24,7 @@ function insertAt(el, value, setValue, text) {
   })
 }
 
+/** Image button for Markdown text areas (notes). */
 export function ImageButton({ targetRef, value, setValue }) {
   const { t, errorText } = useT()
   const toast = useToast()
@@ -56,66 +55,124 @@ export function ImageButton({ targetRef, value, setValue }) {
   )
 }
 
+const plain = (html) => (html || '').replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').trim()
+
+/** Editable copy of a card. Markdown cards are shown as formatted text and saved as HTML. */
+export function draftFrom(card, defaults = {}) {
+  const conv = (s) => (card?.format === 'html' ? s || '' : markdownToHtml(s || ''))
+  return {
+    type: card?.type === 'cloze' ? 'cloze' : card?.type === 'anki' ? 'anki' : (defaults.type || 'basic'),
+    front: conv(card?.front), back: conv(card?.back), extra: conv(card?.extra),
+    category: card?.category || defaults.category || 'definition', tags: card?.tags ?? defaults.tags ?? '',
+    back_has_front: card?.back_has_front,
+  }
+}
+
+// Browsers type a non-breaking space after formatting changes; between words it should be a normal space.
+const tidy = (html) => (html || '').replace(/&nbsp;(?=[^\s<&])/g, ' ').replace(/&nbsp;$/, '').trim()
+
+export function draftBody(d, topicId) {
+  return {
+    topic_id: topicId, type: d.type === 'anki' ? undefined : d.type, format: 'html',
+    front: tidy(d.front), back: d.type === 'cloze' ? '' : tidy(d.back), extra: tidy(d.extra), category: d.category, tags: d.tags,
+  }
+}
+
+export const draftReady = (d) => !!plain(d.front) && (d.type !== 'cloze' || clozeNumbers(d.front).length > 0)
+
+export function previewOf(d) {
+  return { type: d.type, format: 'html', front: d.front, back: d.back, extra: d.extra, cloze_ord: clozeNumbers(d.front)[0] || 1, back_has_front: d.back_has_front }
+}
+
+export function CardFields({ draft, setDraft, big = false, autoFocus = true, isNew = false }) {
+  const { t } = useT()
+  const set = (k) => (v) => setDraft((d) => ({ ...d, [k]: v }))
+  const [showExtra, setShowExtra] = useState(!!plain(draft.extra))
+  useEffect(() => { if (plain(draft.extra)) setShowExtra(true) }, [draft.extra])
+  const cloze = draft.type === 'cloze'
+  return (
+    <div className="form card-fields">
+      {draft.type === 'anki' ? <p className="muted small">{t('anki_card_note')}</p> : isNew ? (
+        <div className="segmented" role="group" aria-label={t('card_type')}>
+          <button type="button" className={!cloze ? 'on' : ''} onClick={() => setDraft((d) => ({ ...d, type: 'basic' }))}>{t('type_basic')}</button>
+          <button type="button" className={cloze ? 'on' : ''} onClick={() => setDraft((d) => ({ ...d, type: 'cloze' }))}>{t('type_cloze')}</button>
+        </div>
+      ) : null}
+      <div className="field">
+        <span className="field-label">{cloze ? t('cloze_text') : t('card_front')}</span>
+        <RichEditor value={draft.front} onChange={set('front')} cloze={cloze} autoFocus={autoFocus} minHeight={big ? 150 : 90}
+          placeholder={cloze ? t('cloze_placeholder') : t('front_placeholder')} label={cloze ? t('cloze_text') : t('card_front')} />
+        <span className="field-hint">{cloze ? t('cloze_hint_rich') : t('editor_hint')}</span>
+      </div>
+      {!cloze && (
+        <div className="field">
+          <span className="field-label">{t('card_back')}</span>
+          <RichEditor value={draft.back} onChange={set('back')} minHeight={big ? 200 : 110} placeholder={t('back_placeholder')} label={t('card_back')} />
+        </div>
+      )}
+      {showExtra ? (
+        <div className="field">
+          <span className="field-label">{t('extra')}</span>
+          <RichEditor value={draft.extra} onChange={set('extra')} minHeight={70} placeholder={t('extra_hint')} label={t('extra')} />
+        </div>
+      ) : (
+        <button type="button" className="btn btn-ghost btn-small add-extra" onClick={() => setShowExtra(true)}><Icon name="plus" size={16} /> {t('add_extra')}</button>
+      )}
+      <div className="field">
+        <span className="field-label">{t('category')}</span>
+        <div className="chip-row">
+          {CATEGORIES.map((c) => (
+            <CategoryChip key={c} category={c} active={draft.category === c} onClick={() => set('category')(c)} />
+          ))}
+        </div>
+      </div>
+      <Field label={t('tags')} hint={t('tags_hint')}>
+        <input value={draft.tags} onChange={(e) => set('tags')(e.target.value)} placeholder="ukmppd skdi-4a" />
+      </Field>
+    </div>
+  )
+}
+
+export function CardPreview({ draft }) {
+  const p = useMemo(() => previewOf(draft), [draft])
+  return (
+    <div className="editor-preview">
+      <div className="card-face prose card-content" dangerouslySetInnerHTML={{ __html: cardHtml(p, 'front') }} />
+      <div className="card-face prose card-content" dangerouslySetInnerHTML={{ __html: cardHtml(p, 'back') }} />
+    </div>
+  )
+}
+
+/** Quick pop-up editor (used while studying and from "Cards to fix"). */
 export default function CardEditor({ open, onClose, topicId, card, onSaved }) {
   const { t, errorText } = useT()
   const toast = useToast()
-  const isAnki = card?.format === 'html'
-  const [type, setType] = useState('basic')
-  const [front, setFront] = useState('')
-  const [back, setBack] = useState('')
-  const [extra, setExtra] = useState('')
-  const [category, setCategory] = useState('definition')
-  const [tags, setTags] = useState('')
+  const [draft, setDraft] = useState(() => draftFrom(card))
   const [preview, setPreview] = useState(false)
   const [saving, setSaving] = useState(false)
-  const frontRef = useRef(null)
-  const backRef = useRef(null)
 
   useEffect(() => {
     if (!open) return
-    setType(card?.type === 'cloze' ? 'cloze' : 'basic')
-    setFront(card?.front || '')
-    setBack(card?.back || '')
-    setExtra(card?.extra || '')
-    setCategory(card?.category || 'definition')
-    setTags(card?.tags || '')
+    setDraft(draftFrom(card))
     setPreview(false)
-    setTimeout(() => frontRef.current?.focus({ preventScroll: true }), 50)
   }, [open, card])
-
-  const wrapCloze = () => {
-    const el = frontRef.current
-    const nums = clozeNumbers(front)
-    const n = (nums[nums.length - 1] || 0) + 1
-    const s = el?.selectionStart ?? front.length
-    const e = el?.selectionEnd ?? front.length
-    const selected = front.slice(s, e) || '…'
-    const text = `{{c${n}::${selected}}}`
-    setFront(front.slice(0, s) + text + front.slice(e))
-  }
 
   const save = async () => {
     setSaving(true)
     try {
-      const body = { topic_id: topicId, type, front, back, extra, category, tags }
+      const body = draftBody(draft, topicId)
       if (card?.id) await api.patch(`/api/cards/${card.id}`, body)
       else await api.post('/api/cards', body)
       toast(t('saved'))
       onSaved?.()
-      if (!card?.id) {
-        setFront('')
-        setBack('')
-        setExtra('')
-        frontRef.current?.focus()
-      } else onClose()
+      if (!card?.id) setDraft((d) => draftFrom(null, { type: d.type, category: d.category, tags: d.tags }))
+      else onClose()
     } catch (err) {
       toast(errorText(err), 'error')
     } finally {
       setSaving(false)
     }
   }
-
-  const previewCard = { type, format: isAnki ? 'html' : 'md', front, back, extra, cloze_ord: clozeNumbers(front)[0] || 1, back_has_front: card?.back_has_front }
 
   return (
     <Modal
@@ -128,60 +185,13 @@ export default function CardEditor({ open, onClose, topicId, card, onSaved }) {
           <button className="btn btn-ghost" onClick={() => setPreview((p) => !p)}>
             <Icon name="eye" size={18} /> {preview ? t('edit') : t('preview')}
           </button>
-          <button className="btn btn-primary" onClick={save} disabled={saving || !front.trim()}>
+          <button className="btn btn-primary" onClick={save} disabled={saving || !draftReady(draft)}>
             {card?.id ? t('save') : t('save_and_next')}
           </button>
         </>
       }
     >
-      {preview ? (
-        <div className="editor-preview">
-          <div className="card-face prose" dangerouslySetInnerHTML={{ __html: cardHtml(previewCard, 'front') }} />
-          <div className="card-face prose" dangerouslySetInnerHTML={{ __html: cardHtml(previewCard, 'back') }} />
-        </div>
-      ) : (
-        <div className="form">
-          {!isAnki && (
-            <div className="segmented" role="group">
-              <button className={type === 'basic' ? 'on' : ''} onClick={() => setType('basic')}>{t('type_basic')}</button>
-              <button className={type === 'cloze' ? 'on' : ''} onClick={() => setType('cloze')}>{t('type_cloze')}</button>
-            </div>
-          )}
-          {isAnki && <p className="muted small">{t('anki_html_note')}</p>}
-          <Field label={type === 'cloze' ? t('cloze_text') : t('card_front')} hint={type === 'cloze' ? t('cloze_hint') : t('markdown_hint')}>
-            <textarea ref={frontRef} rows={type === 'cloze' ? 5 : 3} value={front} onChange={(e) => setFront(e.target.value)} />
-          </Field>
-          <div className="row-actions">
-            {type === 'cloze' && (
-              <button type="button" className="btn btn-small btn-ghost" onClick={wrapCloze}>
-                {'{{c1::…}}'} {t('make_cloze')}
-              </button>
-            )}
-            {!isAnki && <ImageButton targetRef={frontRef} value={front} setValue={setFront} />}
-          </div>
-          {type === 'basic' && (
-            <Field label={t('card_back')}>
-              <textarea ref={backRef} rows={5} value={back} onChange={(e) => setBack(e.target.value)} />
-            </Field>
-          )}
-          {!isAnki && (
-            <Field label={t('extra')} hint={t('extra_hint')}>
-              <textarea rows={2} value={extra} onChange={(e) => setExtra(e.target.value)} />
-            </Field>
-          )}
-          <div className="field">
-            <span className="field-label">{t('category')}</span>
-            <div className="chip-row">
-              {CATEGORIES.map((c) => (
-                <CategoryChip key={c} category={c} active={category === c} onClick={() => setCategory(c)} />
-              ))}
-            </div>
-          </div>
-          <Field label={t('tags')}>
-            <input value={tags} onChange={(e) => setTags(e.target.value)} placeholder="ukmppd skdi-4a" />
-          </Field>
-        </div>
-      )}
+      {preview ? <CardPreview draft={draft} /> : <CardFields draft={draft} setDraft={setDraft} isNew={!card?.id} />}
     </Modal>
   )
 }

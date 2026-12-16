@@ -80,19 +80,88 @@ DEFAULT_SETTINGS = {
     # focus: courses pushed to the top of Home and first in mixed study sessions
     "focus_course_ids": [],
     "focus_bundle_id": 0,
+    "swipe_rate": True,  # touchscreens: swipe the card to answer
+    "skdi_first": True,  # roadmaps and Learn go SKDI 4 → 3A/3B → 2 → 1 (study rule)
 }
+
+# ---------------------------------------------------------------- SKDI (Standar Kompetensi Dokter Indonesia)
+SKDI_LEVELS = ("4A", "4B", "3A", "3B", "2", "1")
+_SKDI_RE = re.compile(r"(?i)(?:skdi[\s:_\-]*)?\b([1-4])\s*([ab])?\b")
+
+
+def parse_skdi(value) -> str | None:
+    """'4', '4a', 'SKDI 3B', 'skdi::4A', 'SKDI-2' → '4A', '4A', '3B', '4A', '2'. Anything else → None."""
+    if value is None:
+        return None
+    s = str(value).strip()
+    if not s:
+        return None
+    m = _SKDI_RE.search(s)
+    if not m:
+        return None
+    n, sub = m.group(1), (m.group(2) or "").upper()
+    if n in ("1", "2"):
+        return n
+    return n + (sub or "A")
+
+
+def skdi_from_tags(tags: str) -> str | None:
+    """Highest SKDI level named in a card's tags (e.g. 'SKDI::4A', 'skdi-3b'), if any."""
+    best = None
+    for tok in re.split(r"[\s,;]+", tags or ""):
+        if "skdi" in tok.lower():
+            lv = parse_skdi(tok)
+            if lv and (best is None or skdi_rank(lv) < skdi_rank(best)):
+                best = lv
+    return best
+
+
+def skdi_rank(level) -> int:
+    """Lower comes first: 4A/4B → 0, 3A/3B → 1, 2 → 2, 1 → 3, none → 4."""
+    if not level:
+        return 4
+    return {"4": 0, "3": 1, "2": 2, "1": 3}.get(str(level)[0], 4)
+
+# How studying works is the same for everyone and set by admins (Admin → Site → Study rules).
+STUDY_RULE_KEYS = ("batch_size", "daily_review_limit", "desired_retention", "lock_progression",
+                   "physiology_last", "shuffle_quiz", "day_start_hour", "skdi_first")
+_rules_cache: dict = {}
+
+
+def study_rules() -> dict:
+    if "v" not in _rules_cache:
+        from .db import connect, get_meta
+        con = connect()
+        try:
+            raw = loads(get_meta(con, "site_study_rules"), {}) or {}
+        finally:
+            con.close()
+        _rules_cache["v"] = clean_settings(raw, keys=STUDY_RULE_KEYS)
+    return {k: _rules_cache["v"].get(k, DEFAULT_SETTINGS[k]) for k in STUDY_RULE_KEYS}
+
+
+def save_study_rules(con, incoming: dict) -> dict:
+    from .db import set_meta
+    rules = {**study_rules(), **clean_settings(incoming, keys=STUDY_RULE_KEYS)}
+    set_meta(con, "site_study_rules", dumps(rules))
+    _rules_cache["v"] = rules
+    return rules
 
 
 def user_settings(user) -> dict:
     s = dict(DEFAULT_SETTINGS)
     s.update(loads(user["settings"], {}) or {})
+    s.update(study_rules())
     return s
 
 
-def clean_settings(incoming: dict) -> dict:
+def clean_settings(incoming: dict, keys=None) -> dict:
+    """keys=None: what a person may set for themselves (study rules are left out)."""
     out = {}
     for k, default in DEFAULT_SETTINGS.items():
         if k not in incoming:
+            continue
+        if (keys is None and k in STUDY_RULE_KEYS) or (keys is not None and k not in keys):
             continue
         v = incoming[k]
         if isinstance(default, list):
@@ -114,6 +183,8 @@ def clean_settings(incoming: dict) -> dict:
         out["desired_retention"] = max(0.7, min(0.99, out["desired_retention"]))
     if "day_start_hour" in out:
         out["day_start_hour"] = max(0, min(12, out["day_start_hour"]))
+    if "daily_review_limit" in out:
+        out["daily_review_limit"] = max(10, min(5000, out["daily_review_limit"]))
     if "timezone" in out:
         try:
             ZoneInfo(out["timezone"])
@@ -197,11 +268,18 @@ def get_current_user(request: Request, con=Depends(get_db, scope="function")):
     if not token:
         raise HTTPException(401, "not_authenticated")
     row = con.execute(
-        "SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token=? AND s.expires_at > ?",
+        "SELECT u.*, s.view_as_user AS view_as_user FROM sessions s JOIN users u ON u.id = s.user_id "
+        "WHERE s.token=? AND s.expires_at > ?",
         (token_hash(token), now()),
     ).fetchone()
     if not row:
         raise HTTPException(401, "not_authenticated")
+    if row["is_admin"] and row["view_as_user"]:
+        # "User view": an admin previewing the app. Everything treats them as a regular member
+        # until they switch back; only the switch itself checks real_admin.
+        u = dict(row)
+        u.update(is_admin=0, can_edit=0, real_admin=1)
+        return u
     return row
 
 
@@ -217,6 +295,31 @@ def require_admin(user=Depends(get_current_user)):
     return user
 
 
+EMAIL_RE = re.compile(r"^[^@\s]{1,64}@[^@\s]+\.[^@\s]{2,}$")
+
+
+def clean_email(con, raw: str | None, user_id: int | None = None, required: bool = True) -> str | None:
+    """Lower-cased, checked email, or None when optional and empty. Raises 400 with a code."""
+    e = (raw or "").strip().lower()
+    if not e:
+        if required:
+            raise HTTPException(400, "email_required")
+        return None
+    if len(e) > 254 or not EMAIL_RE.match(e):
+        raise HTTPException(400, "invalid_email")
+    row = con.execute("SELECT id FROM users WHERE email=? COLLATE NOCASE", (e,)).fetchone()
+    if row and row["id"] != user_id:
+        raise HTTPException(400, "email_taken")
+    return e
+
+
+def _get(row, key, default=None):
+    try:
+        return row[key]
+    except (IndexError, KeyError):
+        return default
+
+
 def public_user(user) -> dict:
     return {
         "id": user["id"],
@@ -224,6 +327,9 @@ def public_user(user) -> dict:
         "display_name": user["display_name"] or user["username"],
         "is_admin": bool(user["is_admin"]),
         "can_edit": bool(user["can_edit"] or user["is_admin"]),
+        "viewing_as_user": bool(_get(user, "real_admin")),
+        "email": _get(user, "email") or "",
+        "needs_email": not _get(user, "email"),
         "lang": user["lang"],
         "settings": user_settings(user),
         "avatar": user["avatar"], "banner": user["banner"], "banner_color": user["banner_color"] or "teal",

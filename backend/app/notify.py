@@ -94,7 +94,11 @@ def notify(con, user, kind: str, url: str = "/", push: bool = True, seed_day: st
     title, body = pick(lang, kind, _seed(user["id"], day, kind), **fmt)
     con.execute("INSERT INTO notifications(user_id, kind, title, body, url, created_at) VALUES (?,?,?,?,?,?)",
                 (user["id"], kind, title, body, url, now()))
-    if push:
+    try:
+        dnd = user["status_mode"] == "dnd"
+    except (IndexError, KeyError):
+        dnd = False
+    if push and not dnd:  # Do not disturb: keep it in the inbox, skip the phone pop-up
         send_push_async(user["id"], {
             "title": title, "body": body, "url": url, "tag": kind,
             "icon": "/icon-192.png", "badge": "/badge-96.png",

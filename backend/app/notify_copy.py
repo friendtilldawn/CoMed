@@ -62,6 +62,7 @@ COPY = {
         "friend_request": [("{name} ingin berteman 👋", "Terima, lalu kalian bisa saling lihat progres.")],
         "friend_accepted": [("{name} menerima permintaanmu 🤝", "Sekarang kalian berteman. Siapa duluan sampai topik berikutnya?")],
         "test": [("Halo dari Kome ☄️", "Notifikasi sudah aktif di perangkat ini. Sampai jumpa di pengingat berikutnya!")],
+        "card_report": [("{name} melaporkan kartu 🩺", "Di {course}: {reason}. Cek di Kartu perlu diperbaiki.")],
     },
     "en": {
         "reminder_due": [
@@ -120,6 +121,7 @@ COPY = {
         "friend_request": [("{name} wants to be friends 👋", "Accept and you'll see each other's progress.")],
         "friend_accepted": [("{name} accepted your request 🤝", "You're friends now. Who gets to the next topic first?")],
         "test": [("Hello from Kome ☄️", "Notifications are on for this device. See you at the next reminder!")],
+        "card_report": [("{name} reported a card 🩺", "In {course}: {reason}. Have a look in Cards to fix.")],
     },
 }
 

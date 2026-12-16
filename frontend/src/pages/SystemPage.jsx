@@ -9,6 +9,7 @@ import { BackLink, ConfirmButton, Empty, ErrorBox, Field, Modal, Spinner, Tabs }
 import { useAuth, useLoad, useT, useToast } from '../context'
 import { pct, systemName } from '../util'
 import { SystemForm } from './Systems'
+import { SKDI_LEVELS, SkdiChip, skdiRank } from '../components/Skdi'
 
 export default function SystemPage() {
   const { id } = useParams()
@@ -136,6 +137,12 @@ export function TopicForm({ open, onClose, systemId, topic, onSaved, units = [] 
             </select>
           </Field>
         </div>
+        <Field label={t('skdi_level')} hint={t('skdi_level_hint')}>
+          <select value={v.skdi || ''} onChange={set('skdi')}>
+            <option value="">{t('skdi_none')}</option>
+            {SKDI_LEVELS.map((l) => <option key={l} value={l}>SKDI {l}</option>)}
+          </select>
+        </Field>
         <Field label={t('description')}>
           <textarea rows={2} value={v.description || ''} onChange={set('description')} />
         </Field>
@@ -146,6 +153,10 @@ export function TopicForm({ open, onClose, systemId, topic, onSaved, units = [] 
 
 function ManageTopics({ system, onChanged }) {
   const { t, errorText } = useT()
+  const { user } = useAuth()
+  const skdiOrder = user.settings.skdi_first !== false
+  // With the SKDI rule on, arrows only swap topics of the same level in the same section.
+  const canSwap = (a, b) => !!a && !!b && (!skdiOrder || ((a.unit || '') === (b.unit || '') && skdiRank(a.skdi) === skdiRank(b.skdi)))
   const toast = useToast()
   const nav = useNavigate()
   const [list, setList] = useState(system.topics)
@@ -185,17 +196,18 @@ function ManageTopics({ system, onChanged }) {
           <Icon name="upload" size={18} /> {t('import_apkg')}
         </Link>
       </div>
+      {skdiOrder && <p className="small muted">{t('skdi_order_note')}</p>}
       <ul className="manage-list">
         {list.map((topic, i) => (
           <li key={topic.id}>
             <div className="manage-main">
               <span className="manage-unit small muted">{topic.unit}</span>
               <Link to={`/topics/${topic.id}`}>{topic.name}</Link>
-              <span className="small muted">{t('kind_topic_' + topic.kind)} · {topic.stats.total} {t('cards')}</span>
+              <span className="small muted">{t('kind_topic_' + topic.kind)} · {topic.stats.total} {t('cards')} <SkdiChip level={topic.skdi} /></span>
             </div>
             <div className="manage-actions">
-              <button className="icon-btn" onClick={() => move(i, -1)} aria-label="Up">▲</button>
-              <button className="icon-btn" onClick={() => move(i, 1)} aria-label="Down">▼</button>
+              <button className="icon-btn" disabled={!canSwap(list[i - 1], topic)} onClick={() => move(i, -1)} aria-label={t('move_up')}>▲</button>
+              <button className="icon-btn" disabled={!canSwap(topic, list[i + 1])} onClick={() => move(i, 1)} aria-label={t('move_down')}>▼</button>
               <button className="icon-btn" onClick={() => setForm(topic)} aria-label={t('edit')}><Icon name="edit" size={18} /></button>
               <ConfirmButton className="icon-btn btn-danger" onConfirm={() => remove(topic.id)}><Icon name="trash" size={18} /></ConfirmButton>
             </div>

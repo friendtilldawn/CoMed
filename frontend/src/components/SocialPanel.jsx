@@ -39,6 +39,17 @@ export default function SocialPanel({ open, onClose }) {
   const others = (people || []).filter((p) => p.relation !== 'self')
   const incoming = others.filter((p) => p.relation === 'incoming')
   const bucket = (p) => (p.presence.status === 'dnd' ? 'away' : p.presence.status)
+  const addFriend = async (p) => {
+    try {
+      const r = await api.post(`/api/friends/${p.id}`)
+      const rel = r?.relation || 'outgoing'
+      setPeople((all) => all.map((x) => (x.id === p.id ? { ...x, relation: rel } : x)))
+      toast(t(rel === 'friend' ? 'friend_added' : 'friend_request_sent'))
+      refresh()
+    } catch (e) {
+      toast(errorText(e), 'error')
+    }
+  }
   const respond = async (p, accept) => {
     try {
       await api.post(`/api/friends/${p.id}/${accept ? 'accept' : 'decline'}`)
@@ -102,7 +113,15 @@ export default function SocialPanel({ open, onClose }) {
                           <span className={`status-line st-${p.presence.status}`}>{statusText(p.presence, t, lang)}</span>
                         </span>
                       </Link>
-                      <button className="icon-btn sp-msg" onClick={() => nav(`/messages/${p.id}`)} aria-label={t('message')} title={t('message')}><Icon name="chat" size={17} /></button>
+                      <span className="sp-actions">
+                        {p.relation === 'none' && (
+                          <button className="icon-btn sp-msg" onClick={() => addFriend(p)} aria-label={t('add_friend')} title={t('add_friend')}><Icon name="userplus" size={17} /></button>
+                        )}
+                        {p.relation === 'outgoing' && (
+                          <span className="icon-btn sp-msg sent" title={t('requested')} aria-label={t('requested')}><Icon name="clock" size={16} /></span>
+                        )}
+                        <button className="icon-btn sp-msg" onClick={() => nav(`/messages/${p.id}`)} aria-label={t('message')} title={t('message')}><Icon name="chat" size={17} /></button>
+                      </span>
                     </div>
                   ))}
                 </section>

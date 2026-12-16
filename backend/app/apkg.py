@@ -21,7 +21,7 @@ from urllib.parse import unquote
 
 import zstandard
 
-from .common import index_card, index_item, infer_category_from_tags, next_position
+from .common import index_card, index_item, infer_category_from_tags, next_position, skdi_from_tags, skdi_rank
 from .emoji_guess import guess_emoji
 from .db import MEDIA_DIR, TMP_DIR, now
 
@@ -353,6 +353,21 @@ def _find_or_create_topic(con, system_id: int, name: str, created: list) -> int:
     return tid
 
 
+def infer_topic_skdi(con, course_id):
+    """Topics with no SKDI level take the highest one found in their cards' Anki tags (SKDI::4A, skdi-3b…)."""
+    if not course_id:
+        return
+    for t in con.execute("SELECT t.id FROM topics t JOIN systems s ON s.id=t.system_id WHERE s.course_id=? AND t.skdi IS NULL",
+                         (course_id,)).fetchall():
+        best = None
+        for (tags,) in con.execute("SELECT tags FROM cards WHERE topic_id=? AND lower(tags) LIKE '%skdi%'", (t[0],)):
+            lv = skdi_from_tags(tags)
+            if lv and (best is None or skdi_rank(lv) < skdi_rank(best)):
+                best = lv
+        if best:
+            con.execute("UPDATE topics SET skdi=? WHERE id=?", (best, t[0]))
+
+
 def import_apkg(con, path: str, mode: str, system_id: int | None = None, topic_id: int | None = None,
                 course_id: int | None = None, owner_id: int | None = None, course_title: str = "", file_stem: str = "",
                 default_category: str = "other", infer_tags: bool = True, skip_root: bool = False,
@@ -460,6 +475,7 @@ def import_apkg(con, path: str, mode: str, system_id: int | None = None, topic_i
                 ).lastrowid
                 created += 1
             index_card(con, con.execute("SELECT * FROM cards WHERE id=?", (cid,)).fetchone())
+        infer_topic_skdi(con, course_id)
         return {
             "created": created,
             "updated": updated,

@@ -4,6 +4,7 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState } f
 import { useLocation } from 'react-router-dom'
 import { api } from '../api'
 import { useAuth, useT } from '../context'
+import Icon from './Icon'
 
 export const BANNERS = {
   teal: ['#0e6b66', '#2a9d8f'],
@@ -40,6 +41,37 @@ export function Avatar({ user, size = 40, status, className = '' }) {
 export function StatusDot({ status, size = 12 }) {
   const { t } = useT()
   return <span className={`status-dot st-${status}`} style={{ width: size, height: size }} title={t('status_' + status)} aria-label={t('status_' + status)} />
+}
+
+const STATUS_MODES = [['auto', 'online'], ['dnd', 'dnd'], ['invisible', 'offline']]
+export const statusFromMode = (m) => (m === 'dnd' ? 'dnd' : m === 'invisible' ? 'offline' : 'online')
+
+// A small dropdown that opens in place (never pokes out of narrow menus).
+export function StatusSelect({ value, onChange, className = '' }) {
+  const { t } = useT()
+  const [open, setOpen] = useState(false)
+  const mode = value || 'auto'
+  return (
+    <div className={`status-select ${open ? 'open' : ''} ${className}`}>
+      <button type="button" className="status-select-btn" aria-expanded={open} aria-label={t('my_status')} onClick={() => setOpen((o) => !o)}>
+        <StatusDot status={statusFromMode(mode)} size={10} />
+        <span>{t('smode_' + mode)}</span>
+        <Icon name="down" size={16} />
+      </button>
+      {open && (
+        <div className="status-select-list" role="listbox" aria-label={t('my_status')}>
+          {STATUS_MODES.map(([m, dot]) => (
+            <button key={m} type="button" role="option" aria-selected={mode === m} className={mode === m ? 'on' : ''}
+              onClick={() => { setOpen(false); if (m !== mode) onChange(m) }}>
+              <StatusDot status={dot} size={10} />
+              <span><b>{t('smode_' + m)}</b><small>{t('smode_' + m + '_hint')}</small></span>
+              {mode === m && <Icon name="check" size={16} />}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  )
 }
 
 export function timeAgo(ts, lang) {
@@ -89,7 +121,7 @@ export function PresenceProvider({ children }) {
         topic_id: Number(sp.get('topic_id')) || null, system_id: Number(sp.get('system_id')) || null,
         course_id: Number(sp.get('course_id')) || null,
       })
-      setCounts({ unread: r.unread, requests: r.requests })
+      setCounts({ unread: r.unread, requests: r.requests, to_fix: r.to_fix || 0 })
     } catch {}
   }, [user?.id]) // eslint-disable-line react-hooks/exhaustive-deps
 

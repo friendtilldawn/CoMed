@@ -6,10 +6,9 @@ import { Flame, Kome } from './Celebrate'
 import Icon from './Icon'
 import { usePopover } from './Popover'
 import { pushBlocker, registerSW, currentSubscription, enablePush } from './push'
-import { Avatar, StatusDot, timeAgo, useSocialCounts } from './Social'
+import { Avatar, StatusDot, StatusSelect, statusFromMode, timeAgo, useSocialCounts } from './Social'
 import SocialPanel from './SocialPanel'
 
-const statusFromMode = (m) => (m === 'dnd' ? 'dnd' : m === 'invisible' ? 'offline' : 'online')
 const store = {
   get: (k, d) => { try { const v = localStorage.getItem(k); return v === null ? d : v === '1' } catch { return d } },
   set: (k, v) => { try { localStorage.setItem(k, v ? '1' : '0') } catch {} },
@@ -82,13 +81,20 @@ export default function Layout() {
     const onKey = (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); searchRef.current?.focus() }
       if ((e.ctrlKey || e.metaKey) && e.key === '\\') { e.preventDefault(); toggleNav() }
-      if ((e.ctrlKey || e.metaKey) && e.key === '.') { e.preventDefault(); togglePanel() }
+      if ((e.ctrlKey || e.metaKey) && e.key === '.') { e.preventDefault(); panelBtn.current?.() }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [toggleNav, togglePanel])
-  // The full Socials and Messages pages already show everything the panel would.
-  const panelShown = panel && !/^\/(people|messages)/.test(loc.pathname)
+  }, [toggleNav])
+  // On People and Messages the panel would repeat the page, so it starts closed there,
+  // but the button still opens it on demand.
+  const onSocialPage = /^\/(people|messages)/.test(loc.pathname)
+  const [hereOpen, setHereOpen] = useState(false)
+  useEffect(() => setHereOpen(false), [loc.pathname])
+  const panelShown = onSocialPage ? hereOpen : panel
+  const onPanelButton = onSocialPage ? () => setHereOpen((v) => !v) : togglePanel
+  const panelBtn = useRef(null)
+  panelBtn.current = onPanelButton
 
   const learnActive = /^\/(learn|courses|systems|topics|notes)/.test(loc.pathname)
   const socialActive = /^\/(people|messages)/.test(loc.pathname)
@@ -167,7 +173,7 @@ export default function Layout() {
               <Icon name="chat" />
               {unread > 0 && <span className="badge badge-dot">{unread > 99 ? '99+' : unread}</span>}
             </Link>
-            <button className={`icon-btn desk-icon ${panelShown ? 'on' : ''}`} onClick={togglePanel} aria-pressed={panelShown}
+            <button className={`icon-btn desk-icon ${panelShown ? 'on' : ''}`} onClick={onPanelButton} aria-pressed={panelShown}
               aria-label={t('toggle_social_panel')} title={`${t('toggle_social_panel')} (Ctrl+.)`}>
               <Icon name="panelright" />
               {requests > 0 && <span className="badge badge-dot">{requests}</span>}
@@ -176,12 +182,13 @@ export default function Layout() {
           </div>
         </header>
         <main className="main">
+          <UserViewBanner />
           <Outlet />
         </main>
       </div>
 
-      <SocialPanel open={panelShown} onClose={togglePanel} />
-      {panelShown && <div className="panel-scrim" onClick={togglePanel} aria-hidden="true" />}
+      <SocialPanel open={panelShown} onClose={onPanelButton} />
+      {panelShown && <div className="panel-scrim" onClick={onPanelButton} aria-hidden="true" />}
 
 
       <nav className="bottom-nav">
@@ -367,12 +374,44 @@ function NotificationBell({ count }) {
   )
 }
 
+// ------------------------------------------------------------------ admin "user view"
+export function useViewSwitch() {
+  const { errorText } = useT()
+  const toast = useToast()
+  return async (asUser) => {
+    try {
+      await api.post('/api/me/view', { as_user: asUser })
+      // Reload so every page re-reads what this account may see and edit.
+      const path = window.location.pathname
+      window.location.assign(asUser && path.startsWith('/admin') ? '/' : path + window.location.search)
+    } catch (e) {
+      toast(errorText(e), 'error')
+    }
+  }
+}
+
+function UserViewBanner() {
+  const { t } = useT()
+  const { user } = useAuth()
+  const setView = useViewSwitch()
+  if (!user?.viewing_as_user) return null
+  return (
+    <div className="user-view-banner" role="status">
+      <Icon name="eye" size={18} />
+      <span>{t('user_view_on')}</span>
+      <button className="btn btn-small" onClick={() => setView(false)}>{t('user_view_exit')}</button>
+    </div>
+  )
+}
+
 // ------------------------------------------------------------------ profile menu
 function AvatarMenu() {
   const { t, lang, setLang, errorText } = useT()
   const { user, setUser, logout } = useAuth()
   const toast = useToast()
   const pop = usePopover()
+  const setView = useViewSwitch()
+  const { to_fix: toFix = 0 } = useSocialCounts()
   const mode = user?.status_mode || 'auto'
   const setMode = async (m) => {
     try {
@@ -394,19 +433,21 @@ function AvatarMenu() {
             <Avatar user={user} size={44} status={statusFromMode(mode)} />
             <span><b>{user.display_name}</b><span className="small muted">@{user.username}</span></span>
           </Link>
-          <div className="status-mini" role="radiogroup" aria-label={t('my_status')}>
-            {[['auto', 'online'], ['dnd', 'dnd'], ['invisible', 'offline']].map(([m, dot]) => (
-              <button key={m} role="radio" aria-checked={mode === m} className={mode === m ? 'on' : ''} onClick={() => setMode(m)}>
-                <StatusDot status={dot} size={9} /> {t('smode_' + m)}
-              </button>
-            ))}
-          </div>
+          <StatusSelect value={mode} onChange={setMode} className="in-menu" />
           <div className="pop-sep" />
           <Link to={`/people/${user.id}`} className="pop-item" role="menuitem"><Icon name="user" size={18} /> {t('my_profile')}</Link>
           <Link to="/stats" className="pop-item" role="menuitem"><Icon name="chart" size={18} /> {t('nav_stats')}</Link>
           <Link to="/import" className="pop-item" role="menuitem"><Icon name="upload" size={18} /> {t('nav_import')}</Link>
+          {(toFix > 0 || user.is_admin) && (
+            <Link to="/fix" className="pop-item" role="menuitem"><Icon name="flag" size={18} /> {t('nav_fix')}{toFix > 0 && <span className="badge pop-badge">{toFix}</span>}</Link>
+          )}
           <Link to="/settings" className="pop-item" role="menuitem"><Icon name="settings" size={18} /> {t('nav_settings')}</Link>
           {user.is_admin && <Link to="/admin" className="pop-item" role="menuitem"><Icon name="shield" size={18} /> {t('nav_admin')}</Link>}
+          {(user.is_admin || user.viewing_as_user) && (
+            <button className="pop-item" role="menuitem" onClick={() => { pop.setOpen(false); setView(!user.viewing_as_user) }}>
+              <Icon name="eye" size={18} /> {user.viewing_as_user ? t('user_view_exit') : t('user_view_enter')}
+            </button>
+          )}
           <div className="pop-sep" />
           <div className="pop-lang">
             <span className="small muted">{t('language')}</span>

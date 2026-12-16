@@ -4,17 +4,20 @@ import { api } from '../api'
 import { useT, useToast } from '../context'
 import Icon from './Icon'
 import { Avatar } from './Social'
+import { SkdiChip } from './Skdi'
 import { Modal } from './ui'
 
 const NODE = 68
 const ROW = 128
 const HEADER = 72
-const SWAY = [0, 0.55, 0.85, 0.55, 0, -0.55, -0.85, -0.55]
-// ECG-like waveform drawn along each connector: [t along segment, perpendicular offset px]
-const WAVE = [
-  [0, 0], [0.26, 0], [0.31, -4], [0.36, 0], [0.43, 0], [0.46, 4], [0.5, -20], [0.54, 9], [0.57, 0],
-  [0.67, 0], [0.74, -6], [0.81, 0], [1, 0],
-]
+// Bubbles zig-zag centre → right → centre → left, so every connector has a level stretch for its heartbeat.
+const SWAY = [0, 0.62, 0, -0.62]
+const LIP = 6 // the 3D edge under each bubble
+// One heartbeat drawn upright on the flat middle stretch of a connector: [t along the run, y offset px]
+const BEAT = [[0, 0], [0.22, 0], [0.3, -3], [0.36, 0], [0.42, 0], [0.47, 3], [0.53, -13], [0.59, 6], [0.64, 0], [0.76, -4], [0.86, 0], [1, 0]]
+// Progress ring: centred on the bubble *including* its 3D edge, with an even gap all round.
+const RING_R = (NODE + LIP) / 2 + 7
+const RING_BOX = Math.ceil(2 * (RING_R + 3))
 
 function nodeIcon(topic) {
   if (topic.status === 'locked') return 'lock'
@@ -25,13 +28,24 @@ function nodeIcon(topic) {
   return 'pulse'
 }
 
-function wavePath(x1, y1, x2, y2) {
+// Down from one bubble, a level run across (with the heartbeat kept upright), then down into the next.
+function connectorPath(x1, y1, x2, y2) {
+  const f = (n) => n.toFixed(1)
+  const ym = (y1 + y2) / 2
   const dx = x2 - x1
-  const dy = y2 - y1
-  const len = Math.hypot(dx, dy) || 1
-  const nx = -dy / len
-  const ny = dx / len
-  return WAVE.map(([t, a], i) => `${i ? 'L' : 'M'}${(x1 + dx * t + nx * a).toFixed(1)} ${(y1 + dy * t + ny * a).toFixed(1)}`).join(' ')
+  const s = dx >= 0 ? 1 : -1
+  const r = Math.max(0, Math.min(12, Math.abs(dx) / 3, (y2 - y1) / 2 - 2))
+  let d = `M${f(x1)} ${f(y1)} L${f(x1)} ${f(ym - r)} Q${f(x1)} ${f(ym)} ${f(x1 + s * r)} ${f(ym)}`
+  const a = x1 + s * r
+  const run = Math.abs(dx) - 2 * r
+  if (run >= 16) {
+    const w = Math.min(run, 46)
+    const start = a + s * (run - w) / 2
+    d += ` L${f(start)} ${f(ym)}`
+    for (const [t, o] of BEAT) d += ` L${f(start + s * w * t)} ${f(ym + o)}`
+  }
+  d += ` L${f(x2 - s * r)} ${f(ym)} Q${f(x2)} ${f(ym)} ${f(x2)} ${f(ym + r)} L${f(x2)} ${f(y2)}`
+  return d
 }
 
 export default function PathView({ topics, onChanged, canEdit }) {
@@ -80,7 +94,7 @@ export default function PathView({ topics, onChanged, canEdit }) {
           return (
             <path
               key={n.topic.id}
-              d={wavePath(cx + a.x, a.y + NODE + 8, cx + n.x, n.y - 8)}
+              d={connectorPath(cx + a.x, a.y + NODE + LIP + 4, cx + n.x, n.y - 5)}
               className={`path-trace ${lit ? 'lit' : 'dim'}`}
             />
           )
@@ -99,15 +113,16 @@ export default function PathView({ topics, onChanged, canEdit }) {
           >
             <button className="path-node" onClick={() => setSel(item.topic)} aria-label={`${item.topic.name} (${t('status_' + item.topic.status)})`}>
               {item.topic.status === 'in_progress' && (
-                <svg className="path-ring" width={NODE + 16} height={NODE + 16} aria-hidden="true">
-                  <circle cx={(NODE + 16) / 2} cy={(NODE + 16) / 2} r={(NODE + 10) / 2} />
+                <svg className="path-ring" width={RING_BOX} height={RING_BOX} aria-hidden="true"
+                  style={{ left: NODE / 2 - RING_BOX / 2, top: (NODE + LIP) / 2 - RING_BOX / 2 }}>
+                  <circle cx={RING_BOX / 2} cy={RING_BOX / 2} r={RING_R} />
                   <circle
                     className="path-ring-fill"
-                    cx={(NODE + 16) / 2}
-                    cy={(NODE + 16) / 2}
-                    r={(NODE + 10) / 2}
-                    strokeDasharray={`${Math.PI * (NODE + 10) * item.topic.progress} 999`}
-                    transform={`rotate(-90 ${(NODE + 16) / 2} ${(NODE + 16) / 2})`}
+                    cx={RING_BOX / 2}
+                    cy={RING_BOX / 2}
+                    r={RING_R}
+                    strokeDasharray={`${2 * Math.PI * RING_R * item.topic.progress} 999`}
+                    transform={`rotate(-90 ${RING_BOX / 2} ${RING_BOX / 2})`}
                   />
                 </svg>
               )}
@@ -124,6 +139,7 @@ export default function PathView({ topics, onChanged, canEdit }) {
             >
               {item.topic.id === currentId && <span className="path-bubble">{item.topic.status === 'in_progress' ? t('continue') : t('start')}</span>}
               <span className="path-label">{item.topic.name}</span>
+              {item.topic.skdi && <SkdiChip level={item.topic.skdi} className="path-skdi" />}
               {item.topic.stats.total > 0 && (
                 <span className="path-meta">
                   {item.topic.stats.learned}/{item.topic.stats.total} {t('cards')}
@@ -146,7 +162,7 @@ function peerSentence(peers, t) {
   return t('peers_here_n', { a: names[0], b: names[1], n: names.length - 2 })
 }
 
-/** Little faces on the corner of a bubble: who is up to this topic. Hover or tap for names. */
+/** Little faces on the bottom corner of a bubble: who is up to this topic. Hover or tap for names. */
 function PeerStack({ peers }) {
   const { t } = useT()
   const [open, setOpen] = useState(false)
@@ -201,7 +217,7 @@ function TopicSheet({ topic, onClose, onChanged, nav, canEdit }) {
     <Modal open={!!topic} onClose={onClose} title={topic.name}>
       <div className="sheet">
         <p className={`sheet-status status-text-${topic.status}`}>
-          <Icon name={nodeIcon(topic)} size={16} /> {t('status_' + topic.status)}
+          <Icon name={nodeIcon(topic)} size={16} /> {t('status_' + topic.status)} <SkdiChip level={topic.skdi} />
         </p>
         {topic.peers?.length > 0 && (
           <p className="sheet-peers">

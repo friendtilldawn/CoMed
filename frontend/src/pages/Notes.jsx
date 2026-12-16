@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { useStudyClock } from '../components/studyClock'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api } from '../api'
 import { ImageButton } from '../components/CardEditor'
@@ -108,10 +109,11 @@ export function NoteView() {
   const toast = useToast()
   const { data: n, error, loading, reload } = useLoad(() => api.get(`/api/notes/${id}`), [id])
   const [scale, setScale] = useFontScale()
+  useStudyClock('reading', n?.course?.id, !!n)
 
   if (loading && !n) return <Spinner />
   if (error) return <ErrorBox error={error} onRetry={reload} />
-  const back = n.topic ? `/topics/${n.topic.id}?tab=notes` : `/systems/${n.system.id}?tab=notes`
+  const back = n.topic ? `/topics/${n.topic.id}?tab=notes` : n.system ? `/systems/${n.system.id}?tab=notes` : `/courses/${n.course?.id}?tab=notes`
 
   const markRead = async () => {
     await api.post(`/api/topics/${n.topic.id}/notes-read`, { value: true })
@@ -120,7 +122,7 @@ export function NoteView() {
 
   return (
     <div className="page note-page">
-      <BackLink to={back}>{n.topic ? n.topic.name : `${n.system.icon} ${systemName(n.system, lang)}`}</BackLink>
+      <BackLink to={back}>{n.topic ? n.topic.name : n.system ? `${n.system.icon} ${systemName(n.system, lang)}` : `${n.course?.icon || ''} ${n.course?.title || ''}`}</BackLink>
       <header className="note-head">
         <span className={`note-kind note-${n.kind}`}>{t('note_kind_' + n.kind)}</span>
         <h1>{n.title || t('untitled')}</h1>
@@ -165,6 +167,7 @@ export function NoteEditor() {
   const isNew = !id
   const topicId = sp.get('topic_id')
   const systemId = sp.get('system_id')
+  const courseId = sp.get('course_id')
   const [title, setTitle] = useState('')
   const [kind, setKind] = useState(sp.get('kind') || 'full')
   const [body, setBody] = useState('')
@@ -184,13 +187,17 @@ export function NoteEditor() {
         setCtx({ system: s })
         setTitle(`${kind === 'summary' ? (lang === 'id' ? 'Ringkasan' : 'Summary') : (lang === 'id' ? 'Catatan' : 'Notes')} ${systemName(s, lang)}`)
       })
+      else if (courseId) api.get(`/api/courses/${courseId}`).then((c) => {
+        setCtx({ course: c })
+        setTitle(`${kind === 'summary' ? (lang === 'id' ? 'Ringkasan' : 'Summary') : (lang === 'id' ? 'Catatan' : 'Notes')} ${c.title}`)
+      })
       return
     }
     api.get(`/api/notes/${id}`).then((n) => {
       setTitle(n.title || '')
       setKind(n.kind)
       setBody(n.body)
-      setCtx({ topic: n.topic, system: n.system })
+      setCtx({ topic: n.topic, system: n.system, course: n.course })
       setLoaded(true)
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -210,7 +217,7 @@ export function NoteEditor() {
   const save = async () => {
     try {
       if (isNew) {
-        const r = await api.post('/api/notes', { title, kind, body, topic_id: topicId ? Number(topicId) : null, system_id: systemId ? Number(systemId) : null })
+        const r = await api.post('/api/notes', { title, kind, body, topic_id: topicId ? Number(topicId) : null, system_id: systemId ? Number(systemId) : null, course_id: courseId ? Number(courseId) : null })
         setDirty(false)
         toast(t('saved'))
         nav(`/notes/${r.id}`, { replace: true })
@@ -266,7 +273,7 @@ export function NoteEditor() {
   }
   const remove = async () => {
     await api.del(`/api/notes/${id}`)
-    nav(ctx?.topic ? `/topics/${ctx.topic.id}?tab=notes` : `/systems/${ctx?.system?.id}?tab=notes`)
+    nav(ctx?.topic ? `/topics/${ctx.topic.id}?tab=notes` : ctx?.system ? `/systems/${ctx.system.id}?tab=notes` : `/courses/${ctx?.course?.id}?tab=notes`)
   }
 
   if (!loaded) return <Spinner />
@@ -275,7 +282,7 @@ export function NoteEditor() {
     <div className="page editor-page">
       <header className="editor-head">
         <button className="btn btn-ghost btn-small" onClick={() => nav(-1)}><Icon name="left" size={16} /> {t('back')}</button>
-        <span className="muted small">{ctx?.topic?.name || systemName(ctx?.system, lang)}</span>
+        <span className="muted small">{ctx?.topic?.name || (ctx?.system ? systemName(ctx.system, lang) : ctx?.course?.title)}</span>
         <button className="btn btn-primary" onClick={save}>{t('save')}</button>
       </header>
       <input className="title-input" value={title} onChange={(e) => { setTitle(e.target.value); setDirty(true) }} placeholder={t('title')} />

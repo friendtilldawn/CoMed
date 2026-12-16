@@ -2,8 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { api, qs } from '../api'
 import CardEditor from '../components/CardEditor'
+import { ReportDialog } from '../components/Reports'
 import Icon from '../components/Icon'
 import { captureStreak, StreakCelebration } from '../components/Celebrate'
+import { RATING_EMOJI, SwipeCard, SwipeTutorial, useSwipeEnabled } from '../components/Swipe'
+import { useStudyClock } from '../components/studyClock'
 import { CategoryChip, ErrorBox, Spinner } from '../components/ui'
 import { useAuth, useT, useToast } from '../context'
 import { cardHtml, cardPreview } from '../render'
@@ -80,7 +83,7 @@ function GradeBar({ card, onGrade }) {
       {RATINGS.map(({ r, key, cls }) => (
         <button key={r} className={`grade ${cls}`} onClick={() => onGrade(r)}>
           <span className="grade-int">{formatInterval(card.intervals?.[r], lang)}</span>
-          <span className="grade-label">{t('rate_' + key)}</span>
+          <span className="grade-label"><span className="grade-emoji" aria-hidden="true">{RATING_EMOJI[r]}</span> {t('rate_' + key)}</span>
           <kbd>{r}</kbd>
         </button>
       ))}
@@ -99,12 +102,22 @@ function RevealBar({ onReveal, label }) {
   )
 }
 
-function CardTools({ card, onEdited, onFlag }) {
+function CardTools({ card, onEdited, onFlag, onSkip, reportRef }) {
   const { t } = useT()
-  const { user } = useAuth()
   const [editing, setEditing] = useState(false)
+  const [reporting, setReporting] = useState(false)
+  if (reportRef) reportRef.current = () => setReporting(true)
   return (
     <>
+      <button className="icon-btn" onClick={() => setReporting(true)} aria-label={t('flag_card')} title={`${t('flag_card')} (R)`}>
+        <Icon name="flag" />
+      </button>
+      <ReportDialog card={card} open={reporting} onClose={() => setReporting(false)} />
+      {onSkip && (
+        <button className="icon-btn" onClick={onSkip} aria-label={t('skip_card')} title={`${t('skip_card')} (S)`}>
+          <Icon name="fastforward" />
+        </button>
+      )}
       <button className={`icon-btn star ${card.flagged ? 'on' : ''}`} onClick={onFlag} aria-label={t('flag')} title={`${t('flag')} (F)`}>
         <Icon name="star" />
       </button>
@@ -125,6 +138,22 @@ function CardTools({ card, onEdited, onFlag }) {
       />
     </>
   )
+}
+
+// Put the current card off until tomorrow, then drop it from this session.
+function useSkip(card, drop) {
+  const { t, errorText } = useT()
+  const toast = useToast()
+  return useCallback(async () => {
+    if (!card) return
+    try {
+      await api.post('/api/study/skip', { card_id: card.id })
+      drop(card)
+      toast(t('skipped_until_tomorrow'))
+    } catch (e) {
+      toast(errorText(e), 'error')
+    }
+  }, [card, drop, t, toast, errorText])
 }
 
 function useFlag(card, setCard) {
@@ -194,6 +223,29 @@ export function LearnSession() {
     else setData((d) => ({ ...d, cards: d.cards.map((x) => (x.id === c.id ? c : x)) }))
   }
   const flag = useFlag(current, setCurrent)
+  const swipe = useSwipeEnabled()
+  useStudyClock('cards', current?.course_id, phase === 'read' || phase === 'quiz')
+  const reportRef = useRef(null)
+  const dropCard = useCallback((c) => {
+    if (phase === 'quiz') {
+      setQueue((q) => {
+        const next = q.filter((x) => x.id !== c.id)
+        if (!next.length) setTimeout(() => setPhase('summary'), 0)
+        return next
+      })
+      setRevealed(false)
+      shownAt.current = Date.now()
+    }
+    setData((d) => {
+      const left = d.cards.filter((x) => x.id !== c.id)
+      if (phase === 'read') {
+        if (!left.length) setTimeout(() => setPhase('empty'), 0)
+        else setIdx((i) => Math.min(i, left.length - 1))
+      }
+      return { ...d, cards: left, remaining_new: Math.max(0, d.remaining_new - 1) }
+    })
+  }, [phase])
+  const skip = useSkip(current, dropCard)
 
   const grade = async (rating) => {
     const card = queue[0]
@@ -220,13 +272,19 @@ export function LearnSession() {
         e.preventDefault()
         idx < cards.length - 1 ? setIdx(idx + 1) : startQuiz()
       } else if (e.key === 'ArrowLeft' && idx > 0) setIdx(idx - 1)
+      else if (e.key === 's') skip()
     } else if (phase === 'quiz') {
       if (!revealed && (e.key === ' ' || e.key === 'Enter')) {
         e.preventDefault()
         setRevealed(true)
       } else if (revealed && ['1', '2', '3', '4'].includes(e.key)) grade(Number(e.key))
       else if (e.key === 'f') flag()
-    } else if (phase === 'intro' && e.key === 'Enter') setPhase('read')
+      else if (e.key === 's') skip()
+      else if (e.key === 'r') reportRef.current?.()
+    } else if (phase === 'intro' && (e.key === 'Enter' || e.key === ' ')) {
+      e.preventDefault()
+      size === loadedSize ? setPhase('read') : load(false, true)
+    }
   })
 
   if (error) return <div className="study"><ErrorBox error={error} onRetry={() => load()} /></div>
@@ -271,7 +329,7 @@ export function LearnSession() {
           <p className="small muted">{t('new_remaining', { n: data.remaining_new })}</p>
           <div className="row-actions center">
             <button className="btn btn-primary btn-lg" onClick={() => (size === loadedSize ? setPhase('read') : load(false, true))}>
-              {t('start_reading')}
+              {t('start_reading')} <kbd className="desk-kbd">Enter</kbd>
             </button>
           </div>
         </div>
@@ -311,7 +369,7 @@ export function LearnSession() {
   return (
     <div className="study">
       <StudyTop onExit={exit} done={doneCount} total={total} label={phase === 'read' ? `${idx + 1}/${cards.length}` : `${queue.length}`}>
-        {current && <CardTools card={current} onEdited={setCurrent} onFlag={flag} />}
+        {current && <CardTools card={current} onEdited={setCurrent} onFlag={flag} onSkip={skip} reportRef={reportRef} />}
       </StudyTop>
       <div className="stage">
         {phase === 'read' && (
@@ -322,7 +380,11 @@ export function LearnSession() {
             <Flashcard card={current} side="back" phaseLabel={t('reading')} />
           </>
         )}
-        {phase === 'quiz' && current && <Flashcard card={current} side={revealed ? 'back' : 'front'} phaseLabel={t('quiz')} />}
+        {phase === 'quiz' && current && (
+          <SwipeCard enabled={swipe} armed={revealed} onTap={() => setRevealed(true)} onSwipe={grade} resetKey={`${current.id}-${queue.length}-${revealed}`}>
+            <Flashcard card={current} side={revealed ? 'back' : 'front'} phaseLabel={t('quiz')} />
+          </SwipeCard>
+        )}
       </div>
       {phase === 'read' ? (
         <div className="grade-bar read-bar">
@@ -330,21 +392,22 @@ export function LearnSession() {
             <Icon name="left" />
           </button>
           {idx < cards.length - 1 ? (
-            <button className="btn btn-primary btn-lg grow" onClick={() => setIdx(idx + 1)}>
-              {t('next_card')} <Icon name="right" />
+            <button className="btn btn-primary btn-lg grow" onClick={(e) => { e.currentTarget.blur(); setIdx(idx + 1) }}>
+              {t('next_card')} <Icon name="right" /> <kbd className="desk-kbd">Space</kbd>
             </button>
           ) : (
-            <button className="btn btn-amber btn-lg grow" onClick={startQuiz}>
-              {t('start_quiz')} <Icon name="bolt" />
+            <button className="btn btn-amber btn-lg grow" onClick={(e) => { e.currentTarget.blur(); startQuiz() }}>
+              {t('start_quiz')} <Icon name="bolt" /> <kbd className="desk-kbd">Space</kbd>
             </button>
           )}
         </div>
       ) : revealed ? (
         <GradeBar card={current} onGrade={grade} />
       ) : (
-        <RevealBar onReveal={() => setRevealed(true)} />
+        <RevealBar onReveal={() => setRevealed(true)} label={swipe ? t('tap_to_show') : null} />
       )}
       {phase === 'quiz' && answered === 0 && <p className="hint-line small muted">{t('quiz_hint')}</p>}
+      <SwipeTutorial show={swipe && phase === 'quiz' && revealed} />
     </div>
   )
 }
@@ -384,6 +447,16 @@ export function ReviewSession() {
   const current = queue[0]
   const setCurrent = (c) => setQueue((q) => [c, ...q.slice(1)])
   const flag = useFlag(current, setCurrent)
+  const swipe = useSwipeEnabled()
+  useStudyClock('cards', current?.course_id, !!current)
+  const reportRef = useRef(null)
+  const dropCard = useCallback((c) => {
+    setQueue((q) => q.filter((x) => x.id !== c.id))
+    setInitialTotal((n) => Math.max(0, n - 1))
+    setRevealed(false)
+    shownAt.current = Date.now()
+  }, [])
+  const skip = useSkip(current, dropCard)
 
   const grade = async (rating) => {
     const card = queue[0]
@@ -424,6 +497,8 @@ export function ReviewSession() {
     } else if (revealed && ['1', '2', '3', '4'].includes(e.key)) grade(Number(e.key))
     else if (e.key === 'u' || e.key === 'z') undo()
     else if (e.key === 'f') flag()
+    else if (e.key === 's') skip()
+    else if (e.key === 'r') reportRef.current?.()
   })
 
   if (state.loading) return <div className="study"><Spinner /></div>
@@ -464,12 +539,15 @@ export function ReviewSession() {
         <button className="icon-btn" onClick={undo} disabled={!stats.done} aria-label={t('undo')} title={`${t('undo')} (U)`}>
           <Icon name="undo" />
         </button>
-        <CardTools card={current} onEdited={setCurrent} onFlag={flag} />
+        <CardTools card={current} onEdited={setCurrent} onFlag={flag} onSkip={skip} reportRef={reportRef} />
       </StudyTop>
       <div className="stage">
-        <Flashcard card={current} side={revealed ? 'back' : 'front'} phaseLabel={current.state !== 'review' ? t('state_' + current.state) : null} />
+        <SwipeCard enabled={swipe} armed={revealed} onTap={() => setRevealed(true)} onSwipe={grade} resetKey={`${current.id}-${stats.done}-${revealed}`}>
+          <Flashcard card={current} side={revealed ? 'back' : 'front'} phaseLabel={current.state !== 'review' ? t('state_' + current.state) : null} />
+        </SwipeCard>
       </div>
-      {revealed ? <GradeBar card={current} onGrade={grade} /> : <RevealBar onReveal={() => setRevealed(true)} />}
+      {revealed ? <GradeBar card={current} onGrade={grade} /> : <RevealBar onReveal={() => setRevealed(true)} label={swipe ? t('tap_to_show') : null} />}
+      <SwipeTutorial show={swipe && revealed} />
     </div>
   )
 }
@@ -515,6 +593,7 @@ export function DrillSession() {
   const [revealed, setRevealed] = useState(false)
   const [score, setScore] = useState({ right: 0, wrong: [] })
   const [total, setTotal] = useState(0)
+  useStudyClock('cards', queue[0]?.course_id, phase === 'run' && queue.length > 0)
   const shownAt = useRef(Date.now())
   const exit = () => nav(exitPath(sp))
   const autostart = useRef(!!(sp.get('categories') || sp.get('source')))

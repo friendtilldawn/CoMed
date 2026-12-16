@@ -1,5 +1,5 @@
-"""Per-user progress aggregation and the Duolingo-style path/lock logic."""
-from .common import user_settings
+"""Per-user progress aggregation and the roadmap (path/lock) logic."""
+from .common import skdi_rank, user_settings
 from .db import now
 from .scheduler import MATURE_STABILITY
 
@@ -60,13 +60,24 @@ def _criterion_met(st) -> bool:
     return st["new"] == 0
 
 
+def order_topics(topics, settings) -> list:
+    """Roadmap order. With the SKDI rule on, topics go 4 → 3A/3B → 2 → 1 → unrated inside each unit
+    (section heading); units keep their order and topics of the same level keep the editor's order."""
+    if not settings.get("skdi_first", True):
+        return list(topics)
+    units: dict[str, int] = {}
+    for t in topics:
+        units.setdefault(t["unit"] or "", len(units))
+    return sorted(topics, key=lambda t: (units[t["unit"] or ""], skdi_rank(t["skdi"]), t["position"], t["id"]))
+
+
 def system_path(con, user, system_id: int) -> list[dict]:
     """Ordered topics with status: locked / available / in_progress / completed / mastered."""
     settings = user_settings(user)
     lock = bool(settings.get("lock_progression", True))
-    topics = con.execute(
+    topics = order_topics(con.execute(
         "SELECT * FROM topics WHERE system_id=? ORDER BY position, id", (system_id,)
-    ).fetchall()
+    ).fetchall(), settings)
     stats = topic_stats(con, user["id"], system_id=system_id)
     ut = {
         r["topic_id"]: r

@@ -7,6 +7,9 @@ import { Avatar } from '../components/Social'
 import { Bar, ConfirmButton, Empty, ErrorBox, Field, Modal, Spinner, Tabs } from '../components/ui'
 import { useAuth, useLoad, useT, useToast } from '../context'
 import { pct } from '../util'
+import NotesPanel from '../components/NotesPanel'
+import { formatSeconds } from '../components/studyClock'
+import { ResourceList, VideoList } from '../components/Resources'
 import SystemList from './Systems'
 
 // ------------------------------------------------------------------ shared bits
@@ -90,10 +93,13 @@ function CourseCard({ c, onChanged }) {
         {c.description && <p className="small course-desc">{c.description}</p>}
         {c.joined && c.cards_count > 0 && <Bar value={progress} color={c.color} label={t('learned')} />}
       </div>
-      {!c.joined && (
+      {!c.joined && !c.locked && (
         <button className="btn btn-small btn-primary course-join" onClick={join}>
           <Icon name="plus" size={16} /> {t('join')}
         </button>
+      )}
+      {!c.joined && c.locked && (
+        <span className="pill course-lock" title={t('join_' + c.join_policy + '_hint')}><Icon name="lock" size={12} /> {t('join_' + c.join_policy + '_short')}</span>
       )}
     </Link>
   )
@@ -228,7 +234,7 @@ export function CoursePage() {
   const { data: c, error, loading, reload } = useLoad(() => api.get(`/api/courses/${id}`), [id])
 
   useEffect(() => {
-    // Opening a joined course makes it the active one, like switching courses in Duolingo.
+    // Opening a joined course makes it the active one.
     if (c?.joined && !c.active) api.post(`/api/courses/${c.id}/activate`).catch(() => {})
   }, [c?.id, c?.joined]) // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -241,10 +247,17 @@ export function CoursePage() {
     toast(t('joined_course', { name: c.title }))
     reload()
   }
-  const showBoard = site?.leaderboards && (c.visibility !== 'private' || c.members_count > 1)
-  const tabs = [{ id: 'systems', label: t('tab_systems'), icon: 'grid', count: c.systems.length }]
+  const showBoard = site?.leaderboards && (c.visibility !== 'private' || c.members_count > 1) && !c.locked
+  const m = c.materials || {}
+  const tabs = c.locked ? [] : [
+    { id: 'systems', label: t('tab_systems'), icon: 'grid', count: c.systems.length },
+    { id: 'notes', label: t('tab_notes'), icon: 'book', count: m.notes || undefined },
+    { id: 'guidelines', label: t('tab_guidelines'), icon: 'file', count: m.guidelines || undefined },
+    { id: 'videos', label: t('tab_videos'), icon: 'play', count: m.videos || undefined },
+  ]
   if (showBoard) tabs.push({ id: 'leaderboard', label: t('tab_leaderboard'), icon: 'trophy' })
   tabs.push({ id: 'about', label: c.can_edit || c.is_owner ? t('tab_course_settings') : t('tab_about'), icon: c.can_edit ? 'sliders' : 'book' })
+  const shownTab = c.locked ? 'about' : tab
 
   return (
     <div className="page" style={{ '--sys-color': c.color }}>
@@ -269,7 +282,9 @@ export function CoursePage() {
       </header>
 
       <div className="cta-row">
-        {!c.joined ? (
+        {c.locked ? (
+          <JoinGate course={c} onJoined={reload} />
+        ) : !c.joined ? (
           <button className="btn btn-primary btn-lg" onClick={join}><Icon name="plus" size={18} /> {t('join_course')}</button>
         ) : (
           <>
@@ -290,12 +305,95 @@ export function CoursePage() {
         )}
       </div>
 
-      <Tabs tabs={tabs} value={tab} onChange={(v) => setSp(v === 'systems' ? {} : { tab: v }, { replace: true })} />
+      {tabs.length > 1 && <Tabs tabs={tabs} value={shownTab} onChange={(v) => setSp(v === 'systems' ? {} : { tab: v }, { replace: true })} />}
       <div className="tab-panel">
-        {tab === 'systems' && <SystemList course={c} systems={c.systems} onChanged={reload} />}
-        {tab === 'leaderboard' && showBoard && <Leaderboard course={c} onChanged={reload} />}
-        {tab === 'about' && <CourseAbout course={c} onChanged={reload} />}
+        {shownTab === 'systems' && <SystemList course={c} systems={c.systems} onChanged={reload} />}
+        {['notes', 'guidelines', 'videos'].includes(shownTab) && <CourseMaterials course={c} kind={shownTab} onChanged={reload} />}
+        {shownTab === 'leaderboard' && showBoard && <Leaderboard course={c} onChanged={reload} />}
+        {shownTab === 'about' && <CourseAbout course={c} onChanged={reload} />}
       </div>
+    </div>
+  )
+}
+
+// ------------------------------------------------------------------ joining a code-only / closed course
+function JoinGate({ course, onJoined }) {
+  const { t, errorText } = useT()
+  const toast = useToast()
+  const [code, setCode] = useState('')
+  const [busy, setBusy] = useState(false)
+  if (course.join_policy === 'closed') {
+    return <p className="join-gate muted"><Icon name="lock" size={18} /> {t('join_closed_msg')}</p>
+  }
+  const submit = async (e) => {
+    e.preventDefault()
+    setBusy(true)
+    try {
+      await api.post(`/api/courses/${course.id}/join`, { code })
+      await api.post(`/api/courses/${course.id}/activate`)
+      toast(t('joined_course', { name: course.title }))
+      onJoined()
+    } catch (err) {
+      toast(errorText(err), 'error')
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <form className="join-gate" onSubmit={submit}>
+      <label className="small muted" htmlFor="join-code"><Icon name="lock" size={14} /> {t('enter_join_code')}</label>
+      <div className="join-gate-row">
+        <input id="join-code" value={code} onChange={(e) => setCode(e.target.value.toUpperCase())} placeholder="ABC123"
+          autoComplete="off" autoCapitalize="characters" maxLength={12} />
+        <button className="btn btn-primary" disabled={!code.trim() || busy}>{t('join_course')}</button>
+      </div>
+    </form>
+  )
+}
+
+// ------------------------------------------------------------------ notes / guidelines / videos for the whole course
+function CourseMaterials({ course, kind, onChanged }) {
+  const { t } = useT()
+  const { data, loading, error, reload } = useLoad(() => api.get(`/api/courses/${course.id}/materials`), [course.id])
+  if (loading && !data) return <Spinner />
+  if (error) return <ErrorBox error={error} onRetry={reload} />
+  const items = data[kind === 'guidelines' ? 'resources' : kind]
+  const canEdit = data.can_edit
+  const refresh = () => { reload(); onChanged?.() }
+  const courseWide = items.filter((x) => !x.system_id)
+  const groups = []
+  for (const x of items) {
+    if (!x.system_id) continue
+    let g = groups[groups.length - 1]
+    if (!g || g.id !== x.system_id) groups.push((g = { id: x.system_id, name: x.system_name, icon: x.system_icon, items: [] }))
+    g.items.push(x)
+  }
+  const compact = groups.length > 0
+  const list = (arr, scope, edit) =>
+    kind === 'notes' ? <NotesPanel notes={arr} scope={scope || {}} canEdit={!!scope && edit} compactEmpty={compact} />
+      : kind === 'guidelines' ? <ResourceList items={arr} scope={scope} canEdit={edit} onChanged={refresh} showContext compactEmpty={compact} />
+        : <VideoList items={arr} scope={scope} canEdit={edit} onChanged={refresh} showContext compactEmpty={compact} />
+  if (!items.length && !canEdit) {
+    return <Empty icon={kind === 'videos' ? 'play' : kind === 'notes' ? 'book' : 'file'} title={t('no_course_' + kind)}>{t('course_materials_hint')}</Empty>
+  }
+  return (
+    <div className="stack course-materials">
+      {(courseWide.length > 0 || canEdit) && (
+        <section className="mat-group">
+          <h3 className="mat-group-head"><span>{course.icon} {t('whole_course')}</span></h3>
+          {list(courseWide, { course_id: course.id }, canEdit)}
+        </section>
+      )}
+      {groups.map((g) => (
+        <section key={g.id} className="mat-group">
+          <h3 className="mat-group-head">
+            <Link to={`/systems/${g.id}?tab=${kind}`}><span>{g.icon}</span> {g.name}</Link>
+            <span className="muted small">{g.items.length}</span>
+          </h3>
+          {list(g.items, null, canEdit)}
+        </section>
+      ))}
+      {canEdit && <p className="small muted">{t('course_materials_hint')}</p>}
     </div>
   )
 }
@@ -304,10 +402,11 @@ export function CoursePage() {
 const MEDALS = ['🥇', '🥈', '🥉']
 
 function Leaderboard({ course, onChanged }) {
-  const { t } = useT()
+  const { t, lang } = useT()
   const toast = useToast()
   const [period, setPeriod] = useState('week')
-  const { data, loading, reload } = useLoad(() => api.get(`/api/courses/${course.id}/leaderboard?period=${period}`), [course.id, period])
+  const [sort, setSort] = useState('xp')
+  const { data, loading, reload } = useLoad(() => api.get(`/api/courses/${course.id}/leaderboard?period=${period}&sort=${sort}`), [course.id, period, sort])
 
   const setShare = async (value) => {
     await api.post(`/api/courses/${course.id}/share`, { value })
@@ -330,9 +429,15 @@ function Leaderboard({ course, onChanged }) {
           <input type="checkbox" role="switch" checked={!!me?.shared} onChange={(e) => setShare(e.target.checked)} aria-label={t('share_progress')} />
         </label>
       </div>
-      <div className="segmented">
-        <button className={period === 'week' ? 'on' : ''} onClick={() => setPeriod('week')}>{t('this_week')}</button>
-        <button className={period === 'all' ? 'on' : ''} onClick={() => setPeriod('all')}>{t('all_time')}</button>
+      <div className="board-controls">
+        <div className="segmented">
+          <button className={period === 'week' ? 'on' : ''} onClick={() => setPeriod('week')}>{t('this_week')}</button>
+          <button className={period === 'all' ? 'on' : ''} onClick={() => setPeriod('all')}>{t('all_time')}</button>
+        </div>
+        <div className="segmented">
+          <button className={sort === 'xp' ? 'on' : ''} onClick={() => setSort('xp')}>XP</button>
+          <button className={sort === 'time' ? 'on' : ''} onClick={() => setSort('time')}><Icon name="clock" size={14} /> {t('study_time')}</button>
+        </div>
       </div>
       {data.rows.length === 0 ? (
         <Empty icon="trophy" title={t('board_empty')}>{t('board_empty_hint')}</Empty>
@@ -350,12 +455,14 @@ function Leaderboard({ course, onChanged }) {
                 </span>
                 {!r.shared && <span className="small muted">{t('only_you_see')}</span>}
               </span>
-              <span className="board-xp"><b>{r.xp}</b> XP</span>
+              {sort === 'time'
+                ? <span className="board-xp"><b>{formatSeconds(r.seconds, lang)}</b></span>
+                : <span className="board-xp"><b>{r.xp}</b> XP</span>}
             </li>
           ))}
         </ol>
       )}
-      <p className="small muted">{t('xp_explainer')} · {t('n_sharing', { n: data.shared, total: data.members })}</p>
+      <p className="small muted">{sort === 'time' ? t('study_time_hint') : t('xp_explainer')} · {t('n_sharing', { n: data.shared, total: data.members })}</p>
     </div>
   )
 }
@@ -423,6 +530,29 @@ function CourseAbout({ course, onChanged }) {
         </section>
       )}
 
+      {course.can_manage_joining && course.visibility !== 'private' && (
+        <section className="panel">
+          <h2 className="section-title">{t('who_can_join')}</h2>
+          <div className="radio-cards">
+            {['open', 'code', 'closed'].map((v) => (
+              <label key={v} className={course.join_policy === v ? 'on' : ''}>
+                <input type="radio" name="join" checked={course.join_policy === v} onChange={() => patch({ join_policy: v }, t('saved'))} />
+                <b>{t('join_' + v)}</b>
+                <span className="small muted">{t('join_' + v + '_hint')}</span>
+              </label>
+            ))}
+          </div>
+          {course.join_policy === 'code' && course.join_code && (
+            <div className="join-code-box">
+              <span className="small muted">{t('join_code_label')}</span>
+              <code>{course.join_code}</code>
+              <button className="btn btn-ghost btn-small" onClick={() => navigator.clipboard?.writeText(course.join_code).then(() => toast(t('copied')))}><Icon name="copy" size={16} /> {t('copy_code')}</button>
+              <ConfirmButton className="btn btn-ghost btn-small" onConfirm={() => patch({ new_join_code: true }, t('join_code_changed'))} confirmText={t('confirm_new_code')}>{t('new_code')}</ConfirmButton>
+            </div>
+          )}
+        </section>
+      )}
+
       {user.is_admin && (
         <section className="panel">
           <h2 className="section-title"><Icon name="shield" size={18} /> {t('admin_controls')}</h2>
@@ -439,7 +569,7 @@ function CourseAbout({ course, onChanged }) {
         </section>
       )}
 
-      <section className="panel">
+      {!course.locked && <section className="panel">
         <div className="row-actions">
           <button className="btn btn-ghost" onClick={copy}><Icon name="copy" size={18} /> {t('copy_course')}</button>
           {course.joined && !course.is_owner && <ConfirmButton className="btn btn-ghost" onConfirm={leave} confirmText={t('confirm_leave')}>{t('leave_course')}</ConfirmButton>}
@@ -456,7 +586,7 @@ function CourseAbout({ course, onChanged }) {
             <ConfirmButton onConfirm={remove}>{t('delete_course')}</ConfirmButton>
           </div>
         )}
-      </section>
+      </section>}
       <CourseForm open={editing} onClose={() => setEditing(false)} course={course} onSaved={onChanged} />
     </div>
   )

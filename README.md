@@ -28,15 +28,22 @@ The interface switches between **Bahasa Indonesia** and **English**. Notes and c
 - **Spaced repetition (FSRS)**: the same algorithm family modern Anki uses. Again / Hard / Good / Easy with the next interval shown on each button. Undo, star, suspend, and leech detection (cards you keep forgetting get flagged).
 - **Review ahead**: when nothing is due, study the cards coming up in the next 1, 3 or 7 days, soonest first (from Home or the end of a review). Handy before an exam or a day off. The cards are rescheduled from today as normal.
 - **High-yield drill**: quick-fire questions filtered by category (red flags, treatment, diagnosis & tests…), weak cards or starred cards. Drills don't change your review schedule, so they're safe the night before an exam.
-- **Card categories built for rotations**: Definition & criteria · Clinical features · Investigations · Treatment · Red flags · Other · Physiology. New cards are taught in that order, so **physiology comes last** (toggle in Settings).
+- **Card categories built for rotations**: Definition & criteria · Clinical features · Investigations · Treatment · Red flags · Other · Physiology. New cards are taught in that order, so **physiology comes last** (admins can turn this off in Admin → Server → Study rules).
+- **Rating buttons** carry an emoji: 😵 Again · 😓 Hard · 🙂 Good · 🤩 Easy.
+- **Swipe to answer** on phones and tablets: once the answer shows, swipe **left** 😵 Again, **down** 😓 Hard, **right** 🙂 Good, **up** 🤩 Easy. Tap the card to show the answer. A long answer scrolls first; the card only moves once you reach the end. A short animated guide appears the first time, and Settings → Study can turn swiping off or show the guide again.
+- **Flag a card** (🏳 button or `R`): anyone can **report a problem** (wrong, outdated, typo, unclear, duplicate, other, plus a note). People who can edit the course can also flag it to **edit later**. Both land in **Cards to fix** (profile menu, with a count), where editors open the card in the editor, mark it fixed or dismiss the report. The course owner, or the admins for a featured course, get a notification for each new report.
+- **Skip until tomorrow** (⏩ button or `S`): the card leaves this session and comes back on the next study day. A due card's date moves to tomorrow; a new card stays new but is left out of Learn until then. Its memory data doesn't change.
 
-**Courses (like Duolingo)**
+**Courses**
 - **A course is a system** (Neurologi, Kardiologi, Obsgin, Bedah…). Inside it are **subtopics** (Neuroanatomi, Stroke, Infeksi, Degeneratif…), and inside each subtopic is the **roadmap** of topics (Stroke iskemik, Stroke hemoragik…) with their cards. Stats show progress **by course**.
 - Each person has an **active course** (switch it from the menu or the course page). Reviews still cover every course you've joined, so nothing falls behind.
 - **Featured courses** come from you, the admin (the "provider"). They're official and anyone can join. Mark one as **auto-join** and every current and future account gets it, like the built-in *Kurikulum Koas*.
 - **Private courses**: anything a user creates or imports is visible only to them.
 - **Public courses**: a user can share their course. It shows up under *Shared by the community* in **Discover**, where others can join it, but only the owner can edit it. Anyone can also **make their own copy** of a course to edit freely.
-- **Discover** page: featured courses, community courses, your courses, search, plus buttons to create a course or import an .apkg as a new course.
+- **Discover** page: featured courses, community courses, your courses, search, plus buttons to create a course or import an .apkg as a new course. Admins set the **order of featured courses** with the arrows in Admin → Courses.
+- **Who can join** (public and featured courses, in the course's settings tab or Admin → Courses): **Anyone**, **With a code**, or **Closed**. With a code, people see the course in Discover but need the 6-letter code (shown to the owner/admin, with *Copy* and *New code*) before they can open it. Closed keeps current members and lets no one new in. A course invite sent in Messages gets past a code but not a closed course.
+- **SKDI levels** on topics (4A, 4B, 3A, 3B, 2, 1), set in the topic form or from a deck file. With the **SKDI order** study rule on (the default), each roadmap section lists level 4 first, then 3A/3B, 2, 1 and topics without a level, and *Learn new* in a course picks the highest-level next topic across its subtopics. Each bubble shows its level. Turn the rule off in Admin → Server → Study rules to go back to the written order.
+- **Notes, Guidelines and Videos tabs on every course**: add items for the whole course (an overview, a study plan, the main guideline), and everything added to its subtopics and topics shows up there too, grouped by subtopic.
 - **Leaderboards (on by default)**: in each shared course, members show their XP, cards learned, mastery and streak. There's a weekly and an all-time view. XP is 1–3 per answer (by grade), +5 per new card learned, +1 per correct drill answer. Anyone can hide themselves from a course's board (Leaderboard tab) or for every new course they join (Settings → Privacy), and the admin can switch leaderboards off for the whole server.
 
 **Focus and packages**
@@ -49,11 +56,11 @@ The interface switches between **Bahasa Indonesia** and **English**. Notes and c
 - The left menu has five places: **Home, Learn, Review, Discover, Library**. Above them sits your **current course**, which you can switch from a dropdown. Below them, today's goal fills up as you study.
 - Collapse the menu to an icon strip with the button next to the logo (or **Ctrl+\\**). It remembers your choice.
 - The top bar holds **search** (**Ctrl+K**), the **streak flame** (tap it for the last 7 days), the **notification bell**, **messages**, the **Socials panel** toggle (**Ctrl+.**) and your **profile menu** (status, profile, stats, import, settings, admin, language, sign out).
-- The **Socials panel** on the right shows who's studying, online, away or offline, friend requests you can accept in one tap, and recent chats. On wide screens it sits beside the page; on smaller ones it slides over and closes when you click outside it.
+- The **Socials panel** on the right shows who's studying, online, away or offline, friend requests you can accept in one tap, and recent chats. Hover a person for **Add friend** and **Message** buttons. On the People and Messages pages it starts closed, and the panel button opens it there too. On wide screens it sits beside the page; on smaller ones it slides over and closes when you click outside it.
 - Phones keep the bottom bar (Home, Learn, Review, Socials, Me), with Discover, notifications, messages and search in the top bar.
 
 **Friends on the path**
-- Each person shows up as a small photo on the corner of the furthest bubble they've quizzed on, so you can see who's ahead and who's catching up. Hover (or tap on a phone) to see their names; tapping a bubble also lists them.
+- Each person shows up as a small photo on the bottom corner of the furthest bubble they've quizzed on, so you can see who's ahead and who's catching up. Hover (or tap on a phone) to see their names; tapping a bubble also lists them.
 - It follows the leaderboard setting: people who hide their progress in a course don't appear, and blocked people never do.
 
 **Reminders and streaks (Kome ☄️)**
@@ -67,7 +74,7 @@ The interface switches between **Bahasa Indonesia** and **English**. Notes and c
 
 **Socials**
 - **Everyone on the server sees everyone** in the Socials tab. Friends are an extra layer on top: send a request, they accept, and you show up in each other's *Friends* list. You can remove a friend at any time.
-- **Status** next to every photo: 🟢 *Studying &lt;course&gt;* (during a learn, review or drill session) or *Online*, 🟡 *Away* (tab still open but no activity for 15 minutes), 🔴 *Do not disturb*, ⚪ *Offline*. Pick *Auto*, *Do not disturb* or *Appear offline* at the top of Socials or in Settings → Socials.
+- **Status** next to every photo: 🟢 *Studying &lt;course&gt;* (during a learn, review or drill session) or *Online*, 🟡 *Away* (tab still open but no activity for 15 minutes), 🔴 *Do not disturb*, ⚪ *Offline*. Pick *Online* (switches to Studying or Away by itself), *Do not disturb* (no message or reminder pop-ups; they still land in the bell) or *Appear offline* from the status dropdown in your profile menu, at the top of Socials, or in Settings → Socials.
 - **Who can see my status**: everyone (default), friends only, or nobody. People who can't see it see you as offline. A private course's name is only shown to people who can open that course.
 - **Profiles**: photo, banner (an image or one of 8 colours), a short bio, streak, cards learned, reviews this week, friends and public courses. Photos are cropped and shrunk in the browser before upload.
 - **Messages**: one-to-one chats with text, photos and course invites. Attach any course you can share: a private course can only be shared by its owner, and people who join it can study it but not edit it. Unsend your own messages, see when the last one was read, and limit who can message you (everyone or friends only). New messages arrive within a few seconds while the chat is open; the unread count shows in the menu.
@@ -81,11 +88,14 @@ The interface switches between **Bahasa Indonesia** and **English**. Notes and c
 - **Overview**: users, weekly activity, courses by visibility, card count, storage used, backup download, search re-index.
 - **Invites**: create sign-up codes and links (`https://your-address/join/ABCD-EFGH`). Choose single-use or up to 50 uses, and an expiry (1 / 7 / 30 days or never). Copy the link or send it straight to WhatsApp. The list shows who used each invite; cancel any that haven't been used up.
 - **Users**: add, reset passwords, delete, and set roles. Roles are **User** (can make their own courses), **Editor** (can also edit featured courses) and **Admin**. The only way to make someone an Editor or Admin is to change their role here.
-- **Courses**: every course on the server, including private ones. Change visibility (private / public / featured), toggle auto-join, or delete.
+- **Courses**: every course on the server, including private ones. Change visibility (private / public / featured), toggle auto-join, set who can join, reorder featured courses, or delete.
 - **Themes**: build custom themes for everyone. Pick 10 colours for light and for dark mode, a font and corner style, with a live preview.
 - **Server**: server name (shown in the menu, browser tab and link previews), who can create an account (invite only / anyone / nobody), public address (used in invite links and link previews), theme for new users, leaderboards on/off, and default language.
+- **Study rules** (Admin → Server): cards per batch, target retention, most reviews per day, when a new day starts, topics unlocking in order, physiology last and quiz shuffling. They apply to everyone. Members keep their own new-cards-per-day, daily goal and time zone in Settings.
+- **See as a regular user**: from the profile menu (or Settings on a phone). The app reloads as a regular member would see it, with admin tools hidden and admin actions blocked, on that device only. A dark bar at the top has *Back to admin view*.
 
 **Accounts**
+- **Email is required** when creating an account (each address can only be used once) and can be used instead of the username to sign in. Accounts made before this, or made by an admin without an email, are asked for one right after their next sign-in. It's never shown to other members; admins see it in Admin → Users and can change it there. There's no email verification (no mail server needed).
 - Sign-up is **invite only** by default. Make an invite in **Admin → Invites** and send the link: it opens the *Create account* tab with the code filled in. People can also type the code on the sign-in page.
 - Every self-made account is a regular **User**, whatever the invite. Promote people in Admin → Users.
 - Admin → Server can switch sign-up to **Anyone** (no code needed) or **Nobody** (you add accounts yourself under Admin → Users).
@@ -103,14 +113,16 @@ The interface switches between **Bahasa Indonesia** and **English**. Notes and c
 
 **Getting content in**
 - **Anki .apkg import**: old and new Anki formats (including the zstd-compressed `collection.anki21b`), images, audio, cloze, and reversed cards. Subdecks can become topics automatically, and categories are guessed from Anki tags. Re-importing a deck updates its cards instead of making duplicates.
+- **Card editor**: cards are edited the way they look. The toolbar has bold, italic, underline, highlight, red text, heading, lists, sub/superscript, links, images (or just paste a screenshot), tables (Tab moves between cells), pearl and red-flag boxes, and a **Cloze** button (`Ctrl+Shift+C`) that hides the selected words. `</>` shows the HTML. Cards imported from Anki keep their own layout. **New cards open full screen** with a live preview (`Ctrl+Enter` saves and starts the next one); editing during a review still uses the quick pop-up.
 - **Paste many**: paste lines of `front | back | category` (tabs, semicolons and Markdown tables also work). The paste window has a **Copy prompt** button. Paste that prompt and your notes into Claude/ChatGPT, then paste the result back in.
 - **First-run outline**: 20 systems plus a suggested topic outline for each, so the paths are ready to fill in. There's also a small sample topic (Acute Coronary Syndrome, based on ESC 2023). Sample content: always verify against current guidelines.
 
 **Everything else**
 - Multi-user: share one server with your study group. Progress is personal. Featured content is protected, while users fully control their own courses.
-- Stats: activity heatmap, streak, 30-day retention, 14-day forecast, progress per system and per category.
+- Stats: activity heatmap, streak, 30-day retention, 14-day forecast, progress per course and per category, and **study time** (today, this week, all time, split into cards / reading / questions).
+- **Study time** counts only while someone is active on cards, notes or questions, and stops 5 minutes after their last tap, key or scroll; the server also never credits more time than has really passed. Course leaderboards have an **XP / Study time** switch, and profiles show the last 7 days.
 - "Night shift" dark mode, mobile-first layout with a bottom tab bar, and an installable home-screen app (PWA).
-- Keyboard shortcuts on desktop: `Space` reveal · `1–4` grade · `U` undo · `F` star · `←/→` while reading · `Esc` exit.
+- Keyboard shortcuts on desktop: `Space`/`Enter` reveal, or next card while reading · `1–4` grade · `S` skip until tomorrow · `R` flag or report · `U` undo · `F` star · `←/→` while reading · `Esc` exit.
 
 ---
 
@@ -162,6 +174,16 @@ Just update the image and restart. On start-up the database upgrades itself:
 Snapshot the dataset before upgrading, just in case.
 
 **Coming from the MedStudy name?** The database file is renamed from `medstudy.db` to `comed.db` automatically on first start, and a server name still set to "MedStudy" becomes "CoMed". The Docker image is now `ghcr.io/<your-username>/comed`. Change the `image:` line of the app in TrueNAS (Apps → the app → Edit) once the new build has finished. Your dataset path stays exactly as it is.
+
+### Upgrading to the email + SKDI version
+
+Nothing to do on the server. Everyone (you included) is asked for an email address the next time they open CoMed. Topics start without an SKDI level; set them in each topic's edit form or with `"skdi"` in a deck file. Cards you edit in the new editor are saved as HTML; Markdown cards you don't touch stay as they are.
+
+### Upgrading to the study-rules version
+
+Nothing to do. Course-wide notes, join codes and the other new bits are added when the app starts. Two things change for everyone:
+- The advanced study settings (batch size, retention, review limit, new-day hour, unlock order, physiology last, shuffle) are now one set for the whole server, starting from the defaults. Check them in **Admin → Server → Study rules**.
+- Featured courses follow the order in Admin → Courses. Use the arrows once to put them the way you like.
 
 ### Upgrading to the "one course per system" version (schema 6)
 

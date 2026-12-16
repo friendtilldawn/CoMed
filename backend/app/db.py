@@ -152,6 +152,33 @@ CREATE TABLE IF NOT EXISTS card_progress (
 );
 CREATE INDEX IF NOT EXISTS idx_progress_due ON card_progress(user_id, state, due);
 
+-- Problems with a card: "report" (anyone, goes to the people who can edit it) or "edit" (an editor's own to-do).
+CREATE TABLE IF NOT EXISTS card_reports (
+  id INTEGER PRIMARY KEY,
+  card_id INTEGER NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+  user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  kind TEXT NOT NULL DEFAULT 'report',
+  reason TEXT NOT NULL DEFAULT 'other',
+  note TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'open',
+  created_at INTEGER,
+  resolved_by INTEGER,
+  resolved_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_reports_card ON card_reports(card_id, status);
+CREATE INDEX IF NOT EXISTS idx_reports_status ON card_reports(status, created_at);
+
+-- Active study time per person, day, course and activity (cards / reading / questions), in seconds.
+CREATE TABLE IF NOT EXISTS study_time (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  day TEXT NOT NULL,
+  course_id INTEGER NOT NULL DEFAULT 0,
+  kind TEXT NOT NULL DEFAULT 'cards',
+  seconds INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (user_id, day, course_id, kind)
+);
+CREATE INDEX IF NOT EXISTS idx_study_time_course ON study_time(course_id, day);
+
 CREATE TABLE IF NOT EXISTS review_log (
   id INTEGER PRIMARY KEY,
   user_id INTEGER NOT NULL,
@@ -392,14 +419,25 @@ def init_db():
             ("last_seen", "INTEGER"), ("presence", "TEXT"), ("presence_course_id", "INTEGER"),
             ("status_mode", "TEXT NOT NULL DEFAULT 'auto'"), ("status_visibility", "TEXT NOT NULL DEFAULT 'everyone'"),
             ("message_privacy", "TEXT NOT NULL DEFAULT 'everyone'"),
+            ("email", "TEXT"), ("time_ping_at", "INTEGER"),
         ):
             if col not in user_cols:
                 con.execute(f"ALTER TABLE users ADD COLUMN {col} {ddl}")
+        con.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email ON users(email COLLATE NOCASE) WHERE email IS NOT NULL")
         for table in ("courses", "systems", "topics", "cards"):  # stable ids for the JSON deck format
             if "ext_id" not in _columns(con, table):
                 con.execute(f"ALTER TABLE {table} ADD COLUMN ext_id TEXT")
         con.execute("CREATE INDEX IF NOT EXISTS idx_courses_ext ON courses(ext_id)")
         con.execute("CREATE INDEX IF NOT EXISTS idx_cards_ext ON cards(ext_id)")
+        for table, col, ddl in (
+            ("sessions", "view_as_user", "INTEGER NOT NULL DEFAULT 0"),  # admins previewing the app as a regular user
+            ("card_progress", "skip_until", "INTEGER"),  # "skip for today": hidden from Learn until this time
+            ("topics", "skdi", "TEXT"),  # SKDI competence level: 4A, 4B, 3A, 3B, 2, 1
+            ("courses", "join_policy", "TEXT NOT NULL DEFAULT 'open'"),  # open | code | closed
+            ("courses", "join_code", "TEXT"),
+        ):
+            if col not in _columns(con, table):
+                con.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
         if "deleted" not in _columns(con, "messages"):
             con.execute("ALTER TABLE messages ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0")
         if "course_id" not in _columns(con, "rotations"):
@@ -407,6 +445,27 @@ def init_db():
         if "course_id" not in _columns(con, "systems"):
             con.execute("ALTER TABLE systems ADD COLUMN course_id INTEGER REFERENCES courses(id) ON DELETE CASCADE")
         con.execute("CREATE INDEX IF NOT EXISTS idx_systems_course ON systems(course_id, position)")
+        # Notes, guidelines and videos can belong to the whole course (no subtopic). course_id is kept
+        # filled for every row by triggers, so "everything in this course" is one simple query.
+        for table in ("notes", "resources", "videos"):
+            if "course_id" not in _columns(con, table):
+                con.execute(f"ALTER TABLE {table} ADD COLUMN course_id INTEGER REFERENCES courses(id) ON DELETE CASCADE")
+                con.execute(f"UPDATE {table} SET course_id=(SELECT course_id FROM systems s WHERE s.id={table}.system_id) "
+                            "WHERE system_id IS NOT NULL")
+            con.execute(f"CREATE INDEX IF NOT EXISTS idx_{table}_course ON {table}(course_id)")
+            con.execute(f"""CREATE TRIGGER IF NOT EXISTS trg_{table}_course AFTER INSERT ON {table}
+                WHEN NEW.system_id IS NOT NULL BEGIN
+                  UPDATE {table} SET course_id=(SELECT course_id FROM systems WHERE id=NEW.system_id) WHERE id=NEW.id;
+                END""")
+            con.execute(f"""CREATE TRIGGER IF NOT EXISTS trg_{table}_course_upd AFTER UPDATE OF system_id ON {table}
+                WHEN NEW.system_id IS NOT NULL BEGIN
+                  UPDATE {table} SET course_id=(SELECT course_id FROM systems WHERE id=NEW.system_id) WHERE id=NEW.id;
+                END""")
+        con.execute("""CREATE TRIGGER IF NOT EXISTS trg_systems_course_materials AFTER UPDATE OF course_id ON systems BEGIN
+              UPDATE notes SET course_id=NEW.course_id WHERE system_id=NEW.id;
+              UPDATE resources SET course_id=NEW.course_id WHERE system_id=NEW.id;
+              UPDATE videos SET course_id=NEW.course_id WHERE system_id=NEW.id;
+            END""")
         row = con.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
         version = int(row["value"]) if row else SCHEMA_VERSION
         if version < 2:

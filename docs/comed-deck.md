@@ -62,7 +62,7 @@ A longer example with notes, a guideline, a video, an HTML card and an image is 
 
 **subtopics[]**: `id`, `name` (required), `emoji`, `color`, `description`, `notes`, `resources`, `videos`, `roadmap`.
 
-**roadmap[]** (topics, in study order): `id`, `title` (required), `kind` (`disease` · `skill` · `physiology`), `description`, `notes`, `resources`, `videos`, `cards`.
+**roadmap[]** (topics, in study order): `id`, `title` (required), `kind` (`disease` · `skill` · `physiology`), `skdi` (`4A` · `4B` · `3A` · `3B` · `2` · `1`), `description`, `notes`, `resources`, `videos`, `cards`. If `skdi` is left out, a card tag like `SKDI::4A` or `skdi-3b` sets it (the highest level found). With the SKDI study rule on, topics are ordered 4 → 3 → 2 → 1 inside each section.
 
 **cards[]**
 | Field | Required | Notes |
@@ -72,7 +72,7 @@ A longer example with notes, a guideline, a video, an HTML card and an image is 
 | `front` | yes | Question, or the cloze text with `{{c1::answer}}`, `{{c2::…}}`. One card is made per number. |
 | `back` | basic cards | Answer. |
 | `extra` | no | Shown after the answer (explanation, source). |
-| `format` | no | `md` (default, Markdown) or `html`. HTML is cleaned before it is shown. |
+| `format` | no | `md` (default, Markdown) or `html`. HTML is cleaned before it is shown. Cards saved from CoMed's own editor are `html`. |
 | `category` | no | `definition` · `clinical` · `investigation` · `treatment` · `redflag` · `other` · `physiology`. New cards are taught in this order, physiology last. If left out, it's guessed from `tags`. |
 | `tags` | no | List of words, e.g. `["high-yield", "UKMPPD"]`. |
 

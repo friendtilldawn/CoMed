@@ -18,9 +18,10 @@ def _bundle_out(con, user, b) -> dict:
     for c in con.execute(
         "SELECT c.* FROM bundle_courses bc JOIN courses c ON c.id=bc.course_id WHERE bc.bundle_id=? ORDER BY bc.position, c.title",
             (b["id"],)):
-        if can_view(con, user, c):
+        viewable = can_view(con, user, c)
+        if viewable or c["visibility"] in ("public", "featured"):
             courses.append({"id": c["id"], "title": c["title"], "icon": c["icon"], "color": c["color"],
-                            "visibility": c["visibility"], "joined": is_member(con, user, c["id"])})
+                            "visibility": c["visibility"], "joined": is_member(con, user, c["id"]), "locked": not viewable})
     s = user_settings(user)
     return {"id": b["id"], "title": b["title"], "icon": b["icon"], "description": b["description"],
             "visibility": b["visibility"], "position": b["position"], "courses": courses,

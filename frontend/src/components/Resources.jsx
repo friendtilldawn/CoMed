@@ -7,7 +7,7 @@ import { ConfirmButton, Empty, Field, Modal } from './ui'
 
 const KINDS = ['guideline', 'textbook', 'journal', 'other']
 
-export function ResourceList({ items, scope, canEdit, onChanged, showContext = false }) {
+export function ResourceList({ items, scope, canEdit, onChanged, showContext = false, compactEmpty = false }) {
   const { t, errorText } = useT()
   const toast = useToast()
   const [adding, setAdding] = useState(false)
@@ -31,7 +31,7 @@ export function ResourceList({ items, scope, canEdit, onChanged, showContext = f
           </button>
         </div>
       )}
-      {items.length === 0 ? (
+      {items.length === 0 && compactEmpty ? null : items.length === 0 ? (
         <Empty icon="file" title={t('no_resources')}>{t('no_resources_hint')}</Empty>
       ) : (
         <ul className="resource-list">
@@ -95,6 +95,7 @@ function ResourceForm({ open, onClose, scope, onSaved }) {
       Object.entries(f).forEach(([k, v]) => fd.append(k, v))
       if (scope?.system_id) fd.append('system_id', scope.system_id)
       if (scope?.topic_id) fd.append('topic_id', scope.topic_id)
+      if (scope?.course_id) fd.append('course_id', scope.course_id)
       if (file) fd.append('file', file)
       await api.form('/api/resources', fd)
       toast(t('saved'))
@@ -147,7 +148,7 @@ function ResourceForm({ open, onClose, scope, onSaved }) {
   )
 }
 
-export function VideoList({ items, scope, canEdit, onChanged, showContext = false }) {
+export function VideoList({ items, scope, canEdit, onChanged, showContext = false, compactEmpty = false }) {
   const { t, errorText } = useT()
   const toast = useToast()
   const [adding, setAdding] = useState(false)
@@ -171,7 +172,7 @@ export function VideoList({ items, scope, canEdit, onChanged, showContext = fals
           </button>
         </div>
       )}
-      {items.length === 0 ? (
+      {items.length === 0 && compactEmpty ? null : items.length === 0 ? (
         <Empty icon="play" title={t('no_videos')}>{t('no_videos_hint')}</Empty>
       ) : (
         <div className="video-grid">
@@ -230,7 +231,7 @@ function VideoForm({ open, onClose, scope, onSaved }) {
   const set = (k) => (e) => setF((s) => ({ ...s, [k]: e.target.value }))
   const save = async () => {
     try {
-      await api.post('/api/videos', { ...f, system_id: scope?.system_id, topic_id: scope?.topic_id })
+      await api.post('/api/videos', { ...f, system_id: scope?.system_id, topic_id: scope?.topic_id, course_id: scope?.course_id })
       toast(t('saved'))
       setF({ url: '', title: '', channel: '', description: '' })
       onSaved?.()

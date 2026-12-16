@@ -1,9 +1,9 @@
 import { useMemo, useState } from 'react'
+import { Link, useNavigate } from 'react-router-dom'
 import { api } from '../api'
 import { useLoad, useT, useToast } from '../context'
 import { cardPreview } from '../render'
 import { CATEGORIES, CATEGORY_COLORS, formatInterval } from '../util'
-import CardEditor from './CardEditor'
 import Icon from './Icon'
 import { CategoryChip, Empty, Field, Modal, Spinner } from './ui'
 
@@ -96,7 +96,7 @@ export default function CardManager({ topic, onChanged, canEdit }) {
   const toast = useToast()
   const [cat, setCat] = useState('')
   const [q, setQ] = useState('')
-  const [editing, setEditing] = useState(null)
+  const nav = useNavigate()
   const [pasting, setPasting] = useState(false)
   const [selected, setSelected] = useState(new Set())
   const { data, loading, reload } = useLoad(() => api.get(`/api/topics/${topic.id}/cards`), [topic.id])
@@ -159,9 +159,9 @@ export default function CardManager({ topic, onChanged, canEdit }) {
       <div className="section-actions">
         {canEdit && (
           <>
-            <button className="btn btn-primary" onClick={() => setEditing({})}>
+            <Link className="btn btn-primary" to={`/topics/${topic.id}/cards/new`}>
               <Icon name="plus" size={18} /> {t('new_card')}
-            </button>
+            </Link>
             <button className="btn btn-ghost" onClick={() => setPasting(true)}>
               <Icon name="layers" size={18} /> {t('paste_cards')}
             </button>
@@ -205,7 +205,7 @@ export default function CardManager({ topic, onChanged, canEdit }) {
               <li key={c.id} className={`card-row ${selected.has(c.id) ? 'sel' : ''}`}>
                 <input type="checkbox" checked={selected.has(c.id)} onChange={() => toggle(c.id)} aria-label={t('select')} />
                 <span className="cat-bar" style={{ background: CATEGORY_COLORS[c.category] }} title={t('cat_' + c.category)} />
-                <button className="card-row-main" onClick={() => canEdit && setEditing(c)}>
+                <button className="card-row-main" onClick={() => canEdit && nav(`/cards/${c.id}/edit`)}>
                   <span className="card-row-front">{cardPreview(c) || '—'}</span>
                   <span className="card-row-back muted small">
                     {c.type === 'cloze' ? `${t('type_cloze')} · ${(c.front.match(/{{c\d+::/g) || []).length}×` : cardPreview(c, 'back').slice(0, 140)}
@@ -220,7 +220,6 @@ export default function CardManager({ topic, onChanged, canEdit }) {
           })}
         </ul>
       )}
-      <CardEditor open={!!editing} onClose={() => setEditing(null)} topicId={topic.id} card={editing?.id ? editing : null} onSaved={refresh} />
       <PasteModal open={pasting} onClose={() => setPasting(false)} topicId={topic.id} onSaved={refresh} />
     </div>
   )

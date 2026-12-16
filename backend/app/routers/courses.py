@@ -10,7 +10,12 @@ from ..common import (
     user_settings, user_tz,
 )
 from ..db import get_db, now, rows_to_list
-from ..perms import VISIBILITIES, can_edit, enroll, is_member, require_edit, require_view
+import secrets
+
+from ..perms import (
+    JOIN_POLICIES, VISIBILITIES, can_edit, can_view, enroll, get_course, is_listed, is_member, join_policy, require_edit,
+    require_view,
+)
 from ..scheduler import MATURE_STABILITY
 
 router = APIRouter(prefix="/api")
@@ -41,9 +46,28 @@ def _view(user, row, active_id=None) -> dict:
     d["joined"] = row["joined_at"] is not None
     d["share_progress"] = bool(row["share_progress"])
     d["can_edit"] = can_edit(user, row)
+    d["join_policy"] = join_policy(row)
+    d["can_manage_joining"] = _can_manage(user, row)
+    if not d["can_manage_joining"]:
+        d.pop("join_code", None)
+    # Listed but needs a code / is closed, and this person isn't in it yet.
+    d["locked"] = d["join_policy"] != "open" and not d["joined"] and not d["is_owner"] and not user["is_admin"] \
+        and not (row["visibility"] == "featured" and user["can_edit"])
     d["active"] = active_id == row["id"]
     d["owner_name"] = row["owner_name"] or "—"
     return d
+
+
+def _can_manage(user, course) -> bool:
+    """Who may change visibility and joining rules: admins; owners of non-featured courses."""
+    if course["visibility"] == "featured":
+        return bool(user["is_admin"])
+    return bool(user["is_admin"] or course["owner_id"] == user["id"])
+
+
+def _new_code() -> str:
+    alphabet = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"  # no 0/O or 1/I/L
+    return "".join(secrets.choice(alphabet) for _ in range(6))
 
 
 def _active(con, user):
@@ -62,6 +86,12 @@ class CourseIn(BaseModel):
     color: str | None = None
     visibility: str | None = None
     auto_enroll: bool | None = None
+    join_policy: str | None = None
+    new_join_code: bool | None = None  # make a fresh code (old one stops working)
+
+
+class JoinIn(BaseModel):
+    code: str | None = None
 
 
 class FlagIn(BaseModel):
@@ -72,7 +102,7 @@ class FlagIn(BaseModel):
 def my_courses(user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     active = _active(con, user)
     rows = _fetch(con, user, "me.user_id IS NOT NULL", {},
-                  "CASE c.visibility WHEN 'featured' THEN 0 ELSE 1 END, me.joined_at, c.id")
+                  "CASE c.visibility WHEN 'featured' THEN 0 ELSE 1 END, CASE c.visibility WHEN 'featured' THEN c.position END, me.joined_at, c.id")
     return [_view(user, r, active) for r in rows]
 
 
@@ -105,11 +135,21 @@ def create_course(data: CourseIn, user=Depends(get_current_user), con=Depends(ge
 
 @router.get("/courses/{course_id}")
 def get_course_detail(course_id: int, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
-    require_view(con, user, course_id)
+    c = get_course(con, course_id)
+    if not can_view(con, user, c):
+        if not is_listed(c):
+            raise HTTPException(404, "not_found")
+        # Code-only or closed: show the listing so people can ask for the code, nothing more.
+        row = _fetch(con, user, "c.id=:cid", {"cid": course_id})[0]
+        d = _view(user, row, _active(con, user))
+        d["systems"] = []
+        return d
     from .content import list_systems
     row = _fetch(con, user, "c.id=:cid", {"cid": course_id})[0]
     d = _view(user, row, _active(con, user))
     d["systems"] = list_systems(course_id=course_id, all=False, user=user, con=con)
+    d["materials"] = {k: con.execute(f"SELECT COUNT(*) FROM {table} WHERE course_id=?", (course_id,)).fetchone()[0]
+                      for k, table in (("notes", "notes"), ("guidelines", "resources"), ("videos", "videos"))}
     return d
 
 
@@ -134,6 +174,17 @@ def update_course(course_id: int, data: CourseIn, user=Depends(get_current_user)
         con.execute("UPDATE courses SET visibility=? WHERE id=?", (data.visibility, course_id))
         if data.visibility != "featured":
             con.execute("UPDATE courses SET auto_enroll=0 WHERE id=?", (course_id,))
+    if data.join_policy is not None or data.new_join_code:
+        c = get_course(con, course_id)
+        if not _can_manage(user, c):
+            raise HTTPException(403, "forbidden")
+        policy = data.join_policy if data.join_policy is not None else join_policy(c)
+        if policy not in JOIN_POLICIES:
+            raise HTTPException(400, "invalid_join_policy")
+        code = c["join_code"]
+        if policy == "code" and (not code or data.new_join_code):
+            code = _new_code()
+        con.execute("UPDATE courses SET join_policy=?, join_code=? WHERE id=?", (policy, code, course_id))
     if data.auto_enroll is not None:
         if not user["is_admin"]:
             raise HTTPException(403, "forbidden")
@@ -160,10 +211,41 @@ def delete_course(course_id: int, user=Depends(get_current_user), con=Depends(ge
 
 
 @router.post("/courses/{course_id}/join")
-def join(course_id: int, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
-    require_view(con, user, course_id)
+def join(course_id: int, data: JoinIn | None = None, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
+    c = get_course(con, course_id)
+    if not is_member(con, user, course_id) and not can_view(con, user, c):
+        if not is_listed(c):
+            raise HTTPException(404, "not_found")
+        policy = join_policy(c)
+        if policy == "closed":
+            raise HTTPException(403, "join_closed")
+        given = ((data.code if data else None) or "").strip().upper().replace(" ", "")
+        if not given:
+            raise HTTPException(403, "join_code_required")
+        if not c["join_code"] or not secrets.compare_digest(given, c["join_code"].upper()):
+            raise HTTPException(403, "join_code_wrong")
     enroll(con, user["id"], course_id, share=user_settings(user).get("share_progress_default"))
     return {"ok": True}
+
+
+@router.get("/courses/{course_id}/materials")
+def course_materials(course_id: int, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
+    """Everything to read or watch in a course: course-wide items first, then each subtopic's (and its topics')."""
+    c = require_view(con, user, course_id)
+    ctx = ("s.name AS system_name, s.icon AS system_icon, s.position AS system_pos, t.name AS topic_name "
+           "LEFT JOIN systems s ON s.id=x.system_id LEFT JOIN topics t ON t.id=x.topic_id")
+    sel, joins = ctx.split(" LEFT JOIN ", 1)
+    order = "ORDER BY x.system_id IS NOT NULL, s.position, x.system_id, x.topic_id IS NOT NULL, t.position, {pos} x.id"
+
+    def q(table, cols, pos=""):
+        return rows_to_list(con.execute(
+            f"SELECT {cols}, {sel} FROM {table} x LEFT JOIN {joins} WHERE x.course_id=? " + order.format(pos=pos), (course_id,)))
+    return {
+        "can_edit": can_edit(user, c),
+        "notes": q("notes", "x.id, x.kind, x.title, x.updated_at, LENGTH(x.body) AS length, x.system_id, x.topic_id"),
+        "resources": q("resources", "x.*", "x.position,"),
+        "videos": q("videos", "x.*", "x.position,"),
+    }
 
 
 @router.post("/courses/{course_id}/leave")
@@ -209,6 +291,7 @@ def copy_course(course_id: int, user=Depends(get_current_user), con=Depends(get_
          next_position(con, "courses", "1=1", ()), t, t),
     ).lastrowid
     enroll(con, user["id"], new_id)
+    _copy_attachments(con, None, None, None, None, t, src_course=course_id, course=new_id)
     group_map: dict[str, str] = {}
     for s in con.execute("SELECT * FROM systems WHERE course_id=? ORDER BY position, id", (course_id,)).fetchall():
         sid = con.execute(
@@ -234,24 +317,27 @@ def copy_course(course_id: int, user=Depends(get_current_user), con=Depends(get_
     return {"id": new_id}
 
 
-def _copy_attachments(con, src_sid, src_tid, sid, tid, t):
-    cond, args = ("system_id=? AND topic_id IS NULL", (src_sid,)) if src_tid is None else ("topic_id=?", (src_tid,))
+def _copy_attachments(con, src_sid, src_tid, sid, tid, t, src_course=None, course=None):
+    if src_course is not None:  # course-wide items (no subtopic)
+        cond, args = "course_id=? AND system_id IS NULL", (src_course,)
+    else:
+        cond, args = ("system_id=? AND topic_id IS NULL", (src_sid,)) if src_tid is None else ("topic_id=?", (src_tid,))
     for n in con.execute(f"SELECT * FROM notes WHERE {cond}", args).fetchall():
-        nid = con.execute("INSERT INTO notes(system_id, topic_id, kind, title, body, updated_at) VALUES (?,?,?,?,?,?)",
-                          (sid, tid, n["kind"], n["title"], n["body"], t)).lastrowid
+        nid = con.execute("INSERT INTO notes(course_id, system_id, topic_id, kind, title, body, updated_at) VALUES (?,?,?,?,?,?,?)",
+                          (course, sid, tid, n["kind"], n["title"], n["body"], t)).lastrowid
         index_item(con, "note", nid, n["title"] or "", strip_markdown(n["body"]))
     for r in con.execute(f"SELECT * FROM resources WHERE {cond}", args).fetchall():
         rid = con.execute(
-            "INSERT INTO resources(system_id, topic_id, kind, title, organization, year, url, file_name, file_orig, description, position, created_at)"
-            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-            (sid, tid, r["kind"], r["title"], r["organization"], r["year"], r["url"], r["file_name"], r["file_orig"],
+            "INSERT INTO resources(course_id, system_id, topic_id, kind, title, organization, year, url, file_name, file_orig, description, position, created_at)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (course, sid, tid, r["kind"], r["title"], r["organization"], r["year"], r["url"], r["file_name"], r["file_orig"],
              r["description"], r["position"], t)).lastrowid
         index_item(con, "resource", rid, r["title"], f"{r['organization'] or ''} {r['description'] or ''}")
     for v in con.execute(f"SELECT * FROM videos WHERE {cond}", args).fetchall():
         vid = con.execute(
-            "INSERT INTO videos(system_id, topic_id, title, url, video_id, list_id, start_seconds, channel, description, position, created_at)"
-            " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-            (sid, tid, v["title"], v["url"], v["video_id"], v["list_id"], v["start_seconds"], v["channel"], v["description"],
+            "INSERT INTO videos(course_id, system_id, topic_id, title, url, video_id, list_id, start_seconds, channel, description, position, created_at)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            (course, sid, tid, v["title"], v["url"], v["video_id"], v["list_id"], v["start_seconds"], v["channel"], v["description"],
              v["position"], t)).lastrowid
         index_item(con, "video", vid, v["title"], f"{v['channel'] or ''} {v['description'] or ''}")
 
@@ -265,7 +351,8 @@ def _week_start_ts(settings) -> int:
 
 
 @router.get("/courses/{course_id}/leaderboard")
-def leaderboard(course_id: int, period: str = "week", user=Depends(get_current_user), con=Depends(get_db, scope="function")):
+def leaderboard(course_id: int, period: str = "week", sort: str = "xp", user=Depends(get_current_user),
+                con=Depends(get_db, scope="function")):
     from .auth_routes import site_settings
     require_view(con, user, course_id)
     if not site_settings(con)["leaderboards"]:
@@ -298,6 +385,10 @@ def leaderboard(course_id: int, period: str = "week", user=Depends(get_current_u
     total_cards = con.execute(
         "SELECT COUNT(*) FROM cards k JOIN topics t ON t.id=k.topic_id JOIN systems s ON s.id=t.system_id WHERE s.course_id=?",
         (course_id,)).fetchone()[0]
+    since_day = datetime.fromtimestamp(since, user_tz(settings)).date().isoformat() if since else "0000"
+    secs = {r[0]: r[1] or 0 for r in con.execute(
+        f"SELECT user_id, SUM(seconds) FROM study_time WHERE course_id=? AND user_id IN ({ph}) AND day>=? GROUP BY user_id",
+        (course_id, *ids, since_day))}
 
     today = date.fromisoformat(today_date(settings))
 
@@ -316,10 +407,13 @@ def leaderboard(course_id: int, period: str = "week", user=Depends(get_current_u
         learned, mature = prog.get(uid, (0, 0))
         rows.append({
             "user_id": uid, "name": m["display_name"] or m["username"], "avatar": m["avatar"], "xp": int(x), "answers": answers,
-            "learned": int(learned), "mature": int(mature), "streak": streak(days[uid]),
+            "learned": int(learned), "mature": int(mature), "streak": streak(days[uid]), "seconds": int(secs.get(uid, 0)),
             "is_me": uid == user["id"], "shared": bool(m["share_progress"]),
         })
-    rows.sort(key=lambda r: (-r["xp"], -r["learned"], r["name"].lower()))
+    if sort == "time":
+        rows.sort(key=lambda r: (-r["seconds"], -r["xp"], r["name"].lower()))
+    else:
+        rows.sort(key=lambda r: (-r["xp"], -r["learned"], r["name"].lower()))
     rank = 0
     for r in rows:
         if r["shared"]:
@@ -328,5 +422,5 @@ def leaderboard(course_id: int, period: str = "week", user=Depends(get_current_u
         else:
             r["rank"] = None
     me = next((r for r in rows if r["is_me"]), None)
-    return {"enabled": True, "period": period, "rows": rows, "me": me, "members": len(members),
+    return {"enabled": True, "period": period, "sort": "time" if sort == "time" else "xp", "rows": rows, "me": me, "members": len(members),
             "shared": sum(1 for m in members if m["share_progress"]), "total_cards": total_cards}

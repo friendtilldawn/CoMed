@@ -8,7 +8,9 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from ..notify import home_nudge, streak_event_after_answer
+from .timing import time_summary
 from ..common import (
+    skdi_rank,
     CATEGORIES, CATEGORY_PRIORITY, day_start_ts, dumps, get_current_user, study_date, today_date, user_settings,
 )
 from ..db import get_db, loads, now, row_to_dict, rows_to_list
@@ -65,6 +67,24 @@ def _focus_learn_courses(con, user, settings) -> list[int]:
         f"WHERE l.user_id=? AND l.was_new=1 AND l.reviewed_at>=? AND s.course_id IN ({marks}) GROUP BY s.course_id",
         (user["id"], day_start_ts(settings), *fids)).fetchall())
     return sorted(fids, key=lambda c: (learned.get(c, 0), fids.index(c)))
+
+
+def _pick_next_topic(con, user, system_ids, settings) -> int | None:
+    """The next topic to learn among these subtopics: with the SKDI rule on, the highest-level
+    next topic wins (4 before 3A/3B before 2 before 1); otherwise the first subtopic that has one."""
+    best = None
+    for i, sid in enumerate(system_ids):
+        nt = next_topic(system_path(con, user, sid))
+        if not nt:
+            continue
+        if not settings.get("skdi_first", True):
+            return nt["id"]
+        key = (skdi_rank(nt.get("skdi")), i)
+        if best is None or key < best[0]:
+            best = (key, nt["id"])
+            if key[0] == 0:
+                break
+    return best[1] if best else None
 
 
 def _ensure_member(con, user, course):
@@ -131,29 +151,26 @@ def learn_queue(topic_id: int | None = None, system_id: int | None = None, cours
     if course_id and not topic_id and not system_id:
         _ensure_member(con, user, require_view(con, user, course_id))
         candidates = [r[0] for r in con.execute("SELECT id FROM systems WHERE course_id=? ORDER BY position, id", (course_id,))]
-        for sid in candidates:
-            nt = next_topic(system_path(con, user, sid))
-            if nt:
-                topic_id = nt["id"]
-                break
+        topic_id = _pick_next_topic(con, user, candidates, settings)
         if not topic_id:
             return {"cards": [], "daily_remaining": 0, "remaining_new": 0, "scope": None}
     if focus and not topic_id and not system_id:
         for cid in _focus_learn_courses(con, user, settings):
-            for (sid,) in con.execute("SELECT id FROM systems WHERE course_id=? ORDER BY position, id", (cid,)).fetchall():
-                nt = next_topic(system_path(con, user, sid))
-                if nt:
-                    topic_id = nt["id"]
-                    break
+            sids = [r[0] for r in con.execute("SELECT id FROM systems WHERE course_id=? ORDER BY position, id", (cid,))]
+            topic_id = _pick_next_topic(con, user, sids, settings)
             if topic_id:
                 break
     if not topic_id and not system_id:
         rot = _active_rotation(con, user["id"])
         candidates = _ordered_system_ids(con, user, rot["course_id"] if rot else None)
+        # Course by course (rotation, focus, active first); inside a course the SKDI rule picks the subtopic.
+        by_course: dict[int, list[int]] = {}
         for sid in candidates:
-            nt = next_topic(system_path(con, user, sid))
-            if nt:
-                topic_id = nt["id"]
+            cid = con.execute("SELECT course_id FROM systems WHERE id=?", (sid,)).fetchone()[0]
+            by_course.setdefault(cid, []).append(sid)
+        for sids in by_course.values():
+            topic_id = _pick_next_topic(con, user, sids, settings)
+            if topic_id:
                 break
         if not topic_id:
             return {"cards": [], "daily_remaining": 0, "scope": None}
@@ -169,8 +186,9 @@ def learn_queue(topic_id: int | None = None, system_id: int | None = None, cours
     rows = con.execute(
         f"SELECT {CARD_COLS}, {PROG_COLS} FROM cards c JOIN topics t ON t.id=c.topic_id JOIN systems s ON s.id=t.system_id "
         f"LEFT JOIN card_progress p ON p.card_id=c.id AND p.user_id=? "
-        f"WHERE {where} AND (p.card_id IS NULL OR p.state='new') AND COALESCE(p.suspended,0)=0",
-        [user["id"], *args],
+        f"WHERE {where} AND (p.card_id IS NULL OR p.state='new') AND COALESCE(p.suspended,0)=0 "
+        f"AND COALESCE(p.skip_until,0) <= ?",
+        [user["id"], *args, now()],
     ).fetchall()
     if allowed_topics is not None:
         rows = [r for r in rows if r["topic_id"] in allowed_topics]
@@ -263,6 +281,30 @@ def review_queue(topic_id: int | None = None, system_id: int | None = None, cour
         "next_learning_in": (upcoming - t_now) if upcoming else None,
         "ahead_counts": ahead_counts,
     }
+
+
+class SkipIn(BaseModel):
+    card_id: int
+
+
+@router.post("/study/skip")
+def skip(data: SkipIn, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
+    """Put a card off until the next study day. Reviews move their due date; new cards stay new
+    but are left out of Learn until then. Nothing about the card's memory state changes."""
+    if not con.execute("SELECT 1 FROM cards WHERE id=?", (data.card_id,)).fetchone():
+        raise HTTPException(404, "not_found")
+    _ensure_member(con, user, require_view(con, user, course_of_card(con, data.card_id)))
+    settings = user_settings(user)
+    until = day_start_ts(settings) + 86400
+    prog = con.execute("SELECT state, due FROM card_progress WHERE user_id=? AND card_id=?", (user["id"], data.card_id)).fetchone()
+    if prog and prog["state"] in ("learning", "review", "relearning"):
+        con.execute("UPDATE card_progress SET due=MAX(COALESCE(due,0), ?), skip_until=? WHERE user_id=? AND card_id=?",
+                    (until, until, user["id"], data.card_id))
+    else:
+        con.execute("INSERT INTO card_progress(user_id, card_id, state, skip_until) VALUES (?,?, 'new', ?) "
+                    "ON CONFLICT(user_id, card_id) DO UPDATE SET skip_until=excluded.skip_until",
+                    (user["id"], data.card_id, until))
+    return {"until": until}
 
 
 class ReviewIn(BaseModel):
@@ -658,6 +700,7 @@ def stats(user=Depends(get_current_user), con=Depends(get_db, scope="function"))
         "forecast": forecast,
         "by_category": by_cat,
         "today": today_date(settings),
+        "time": time_summary(con, uid, settings),
     }
 
 

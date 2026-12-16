@@ -98,7 +98,8 @@ function UsersAdmin() {
   const users = useLoad(() => api.get('/api/users'), [])
   const [open, setOpen] = useState(false)
   const [pw, setPw] = useState(null)
-  const [f, setF] = useState({ username: '', password: '', display_name: '', role: 'user' })
+  const [em, setEm] = useState(null)
+  const [f, setF] = useState({ username: '', email: '', password: '', display_name: '', role: 'user' })
 
   const patch = async (id, body, msg) => {
     try {
@@ -112,9 +113,9 @@ function UsersAdmin() {
   const setRole = (u, role) => patch(u.id, { is_admin: role === 'admin', can_edit: role !== 'user' }, t('saved'))
   const add = async () => {
     try {
-      await api.post('/api/users', { username: f.username, password: f.password, display_name: f.display_name, is_admin: f.role === 'admin', can_edit: f.role !== 'user' })
+      await api.post('/api/users', { username: f.username, email: f.email, password: f.password, display_name: f.display_name, is_admin: f.role === 'admin', can_edit: f.role !== 'user' })
       setOpen(false)
-      setF({ username: '', password: '', display_name: '', role: 'user' })
+      setF({ username: '', email: '', password: '', display_name: '', role: 'user' })
       users.reload()
     } catch (e) {
       toast(errorText(e), 'error')
@@ -136,7 +137,12 @@ function UsersAdmin() {
           <tbody>
             {users.data.map((u) => (
               <tr key={u.id}>
-                <td><b>{u.display_name || u.username}</b><br /><span className="small muted">@{u.username}</span></td>
+                <td>
+                  <b>{u.display_name || u.username}</b><br /><span className="small muted">@{u.username}</span><br />
+                  <button className="link-btn small" onClick={() => setEm({ id: u.id, name: u.display_name || u.username, value: u.email || '' })}>
+                    {u.email || <span className="muted">{t('no_email_yet')}</span>}
+                  </button>
+                </td>
                 <td>
                   <select value={roleOf(u)} disabled={u.id === user.id} onChange={(e) => setRole(u, e.target.value)}>
                     <option value="user">{t('role_user')}</option>
@@ -167,6 +173,7 @@ function UsersAdmin() {
         <div className="form">
           <Field label={t('display_name')}><input value={f.display_name} onChange={(e) => setF({ ...f, display_name: e.target.value })} /></Field>
           <Field label={t('username')}><input value={f.username} onChange={(e) => setF({ ...f, username: e.target.value })} autoCapitalize="none" /></Field>
+          <Field label={t('email')} hint={t('adm_email_optional')}><input type="email" value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} autoCapitalize="none" /></Field>
           <Field label={t('password')} hint={t('password_hint')}><input type="password" value={f.password} onChange={(e) => setF({ ...f, password: e.target.value })} /></Field>
           <Field label={t('role')}>
             <select value={f.role} onChange={(e) => setF({ ...f, role: e.target.value })}>
@@ -176,6 +183,10 @@ function UsersAdmin() {
             </select>
           </Field>
         </div>
+      </Modal>
+      <Modal open={!!em} onClose={() => setEm(null)} title={`${t('email')}: ${em?.name || ''}`}
+        footer={<button className="btn btn-primary" onClick={async () => { await patch(em.id, { email: em.value }, t('saved')); setEm(null) }}>{t('save')}</button>}>
+        <Field label={t('email')} hint={t('adm_email_hint')}><input type="email" value={em?.value || ''} onChange={(e) => setEm({ ...em, value: e.target.value })} autoFocus /></Field>
       </Modal>
       <Modal open={!!pw} onClose={() => setPw(null)} title={`${t('reset_password')}: ${pw?.name || ''}`}
         footer={<button className="btn btn-primary" disabled={(pw?.value || '').length < 6} onClick={async () => { await patch(pw.id, { password: pw.value }, t('password_changed')); setPw(null) }}>{t('save')}</button>}>
@@ -200,6 +211,24 @@ function CoursesAdmin() {
       toast(errorText(e), 'error')
     }
   }
+  const featuredIds = (courses.data || []).filter((c) => c.visibility === 'featured').map((c) => c.id)
+  const move = async (id, dir) => {
+    const ids = [...featuredIds]
+    const i = ids.indexOf(id)
+    const j = i + dir
+    if (i < 0 || j < 0 || j >= ids.length) return
+    ;[ids[i], ids[j]] = [ids[j], ids[i]]
+    courses.setData((all) => {
+      const byId = Object.fromEntries(all.map((c) => [c.id, c]))
+      return [...ids.map((x) => byId[x]), ...all.filter((c) => c.visibility !== 'featured')]
+    })
+    try {
+      await api.put('/api/admin/featured-order', { ids })
+    } catch (e) {
+      toast(errorText(e), 'error')
+      courses.reload()
+    }
+  }
   if (courses.loading && !courses.data) return <Spinner />
   const list = (courses.data || []).filter((c) => !filter || c.visibility === filter)
   return (
@@ -208,7 +237,7 @@ function CoursesAdmin() {
         <Link className="btn btn-primary" to="/import"><Icon name="upload" size={18} /> {t('adm_new_course_apkg')}</Link>
         <Link className="btn btn-ghost" to="/discover"><Icon name="compass" size={18} /> {t('nav_discover')}</Link>
       </div>
-      <p className="small muted">{t('adm_courses_hint')}</p>
+      <p className="small muted">{t('adm_courses_hint')} {t('adm_featured_order_hint')}</p>
       <div className="chip-row">
         {['', 'featured', 'public', 'private'].map((v) => (
           <button key={v} className={`chip ${filter === v ? 'chip-active' : ''}`} onClick={() => setFilter(v)}>{v ? t('vis_' + v) : t('all')}</button>
@@ -218,6 +247,12 @@ function CoursesAdmin() {
         <ul className="admin-courses">
           {list.map((c) => (
             <li key={c.id}>
+              {c.visibility === 'featured' && (
+                <span className="order-btns">
+                  <button className="icon-btn" disabled={featuredIds[0] === c.id} onClick={() => move(c.id, -1)} aria-label={t('move_up')} title={t('move_up')}><Icon name="up" size={16} /></button>
+                  <button className="icon-btn" disabled={featuredIds[featuredIds.length - 1] === c.id} onClick={() => move(c.id, 1)} aria-label={t('move_down')} title={t('move_down')}><Icon name="down" size={16} /></button>
+                </span>
+              )}
               <span className="course-icon small-icon">{c.icon}</span>
               <div className="admin-course-body">
                 <Link to={`/courses/${c.id}`}><b>{c.title}</b></Link>
@@ -231,6 +266,13 @@ function CoursesAdmin() {
                 </select>
                 {c.visibility === 'featured' && (
                   <label className="check small"><input type="checkbox" checked={!!c.auto_enroll} onChange={(e) => patch(c.id, { auto_enroll: e.target.checked })} /> {t('auto_enroll_short')}</label>
+                )}
+                {c.visibility !== 'private' && (
+                  <select value={c.join_policy || 'open'} onChange={(e) => patch(c.id, { join_policy: e.target.value })} aria-label={t('who_can_join')} title={c.join_policy === 'code' && c.join_code ? `${t('join_code_label')}: ${c.join_code}` : t('who_can_join')}>
+                    <option value="open">{t('join_open')}</option>
+                    <option value="code">{t('join_code_short')}{c.join_policy === 'code' && c.join_code ? ` · ${c.join_code}` : ''}</option>
+                    <option value="closed">{t('join_closed')}</option>
+                  </select>
                 )}
                 <ConfirmButton className="icon-btn btn-danger" onConfirm={async () => { await api.del(`/api/courses/${c.id}`); courses.reload() }}><Icon name="trash" size={18} /></ConfirmButton>
               </div>
@@ -417,7 +459,56 @@ function SiteAdmin() {
           <option value="en">English</option>
         </select>
       </Field>
+      <StudyRules />
     </div>
+  )
+}
+
+// How studying works for everyone (these used to be in each person's settings).
+function StudyRules() {
+  const { t, errorText } = useT()
+  const { refresh } = useAuth()
+  const toast = useToast()
+  const r = useLoad(() => api.get('/api/admin/study-rules'), [])
+  if (!r.data) return null
+  const v = r.data.rules
+  const save = async (body) => {
+    try {
+      const out = await api.put('/api/admin/study-rules', body)
+      r.setData({ ...r.data, rules: out.rules })
+      refresh?.()
+      toast(t('saved'))
+    } catch (e) {
+      toast(errorText(e), 'error')
+    }
+  }
+  const num = (k, min, max, step = 1) => (
+    <input type="number" min={min} max={max} step={step} key={k + v[k]} defaultValue={v[k]}
+      onBlur={(e) => Number(e.target.value) !== v[k] && save({ [k]: Number(e.target.value) })} />
+  )
+  const toggle = (k) => (
+    <label className="toggle-row">
+      <span><span className="toggle-label">{t(k)}</span><span className="field-hint">{t(k + '_hint')}</span></span>
+      <input type="checkbox" role="switch" checked={!!v[k]} onChange={(e) => save({ [k]: e.target.checked })} />
+    </label>
+  )
+  return (
+    <section className="study-rules">
+      <h3 className="section-title">{t('study_rules')}</h3>
+      <p className="small muted">{t('study_rules_hint')}</p>
+      <div className="form-row">
+        <Field label={t('cards_per_batch')} hint={t('batch_hint')}>{num('batch_size', 2, 30)}</Field>
+        <Field label={t('desired_retention')} hint={t('retention_hint')}>{num('desired_retention', 0.7, 0.99, 0.01)}</Field>
+      </div>
+      <div className="form-row">
+        <Field label={t('daily_review_limit')} hint={t('daily_review_limit_hint')}>{num('daily_review_limit', 10, 5000)}</Field>
+        <Field label={t('day_start_hour')} hint={t('day_start_hint')}>{num('day_start_hour', 0, 12)}</Field>
+      </div>
+      {toggle('lock_progression')}
+      {toggle('physiology_last')}
+      {toggle('shuffle_quiz')}
+      {toggle('skdi_first')}
+    </section>
   )
 }
 

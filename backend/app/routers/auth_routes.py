@@ -8,7 +8,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from starlette.background import BackgroundTask
 
-from ..common import token_hash
+from ..common import clean_email, token_hash
 from ..common import (
     SESSION_COOKIE, SESSION_DAYS, clean_settings, create_session, dumps, get_current_user,
     hash_password, public_user, rebuild_search_index, require_admin, user_settings, verify_password,
@@ -76,6 +76,7 @@ def _set_cookie(response: Response, token: str, request: Request):
 class SetupIn(BaseModel):
     username: str
     password: str
+    email: str = ""
     display_name: str = ""
     lang: str = "id"
     seed_outline: bool = True
@@ -106,10 +107,11 @@ def setup(data: SetupIn, request: Request, response: Response, con=Depends(get_d
     if len(data.username.strip()) < 2 or len(data.password) < 6:
         raise HTTPException(400, "invalid_credentials_format")
     lang = data.lang if data.lang in ("id", "en") else "id"
+    email = clean_email(con, data.email, required=False)
     cur = con.execute(
-        "INSERT INTO users(username, password_hash, display_name, is_admin, can_edit, lang, settings, created_at)"
-        " VALUES (?,?,?,1,1,?, '{}', ?)",
-        (data.username.strip(), hash_password(data.password), data.display_name.strip() or data.username.strip(), lang, now()),
+        "INSERT INTO users(username, password_hash, display_name, is_admin, can_edit, lang, settings, created_at, email)"
+        " VALUES (?,?,?,1,1,?, '{}', ?, ?)",
+        (data.username.strip(), hash_password(data.password), data.display_name.strip() or data.username.strip(), lang, now(), email),
     )
     con.execute("UPDATE users SET settings=? WHERE id=?", (new_user_settings(con), cur.lastrowid))
     seed_content(con, cur.lastrowid, outline=data.seed_outline, demo=data.seed_demo)
@@ -123,6 +125,7 @@ def setup(data: SetupIn, request: Request, response: Response, con=Depends(get_d
 class RegisterIn(BaseModel):
     username: str
     password: str
+    email: str = ""
     display_name: str = ""
     lang: str = "id"
     invite: str = ""
@@ -148,11 +151,12 @@ def register(data: RegisterIn, request: Request, response: Response, con=Depends
         raise HTTPException(400, "invalid_credentials_format")
     if con.execute("SELECT 1 FROM users WHERE username=?", (data.username.strip(),)).fetchone():
         raise HTTPException(400, "username_taken")
+    email = clean_email(con, data.email)
     uid = con.execute(
-        "INSERT INTO users(username, password_hash, display_name, is_admin, can_edit, lang, settings, created_at)"
-        " VALUES (?,?,?,0,0,?,?,?)",
+        "INSERT INTO users(username, password_hash, display_name, is_admin, can_edit, lang, settings, created_at, email)"
+        " VALUES (?,?,?,0,0,?,?,?,?)",
         (data.username.strip(), hash_password(data.password), data.display_name.strip() or data.username.strip(),
-         data.lang if data.lang in ("id", "en") else "id", new_user_settings(con), now()),
+         data.lang if data.lang in ("id", "en") else "id", new_user_settings(con), now(), email),
     ).lastrowid
     if inv:
         # Atomic: only count the use if the invite still has room (protects against two sign-ups racing).
@@ -168,7 +172,10 @@ def register(data: RegisterIn, request: Request, response: Response, con=Depends
 
 @router.post("/auth/login")
 def login(data: LoginIn, request: Request, response: Response, con=Depends(get_db, scope="function")):
-    user = con.execute("SELECT * FROM users WHERE username=?", (data.username.strip(),)).fetchone()
+    name = data.username.strip()
+    user = con.execute("SELECT * FROM users WHERE username=?", (name,)).fetchone()
+    if not user and "@" in name:  # sign in with email too
+        user = con.execute("SELECT * FROM users WHERE email=? COLLATE NOCASE", (name.lower(),)).fetchone()
     if not user or not verify_password(data.password, user["password_hash"]):
         raise HTTPException(401, "wrong_credentials")
     con.execute("DELETE FROM sessions WHERE expires_at < ?", (now(),))
@@ -187,6 +194,7 @@ def logout(request: Request, response: Response, con=Depends(get_db, scope="func
 
 
 class MeIn(BaseModel):
+    email: str | None = None
     display_name: str | None = None
     lang: str | None = None
     settings: dict | None = None
@@ -195,6 +203,27 @@ class MeIn(BaseModel):
 @router.get("/me")
 def me(user=Depends(get_current_user)):
     return public_user(user)
+
+
+class ViewIn(BaseModel):
+    as_user: bool
+
+
+@router.post("/me/view")
+def set_view(data: ViewIn, request: Request, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
+    """Admins can preview CoMed as a regular member (this device only) and switch back."""
+    real_admin = bool(user["is_admin"]) or bool(user["real_admin"] if "real_admin" in user.keys() else 0)
+    if not real_admin:
+        raise HTTPException(403, "forbidden")
+    con.execute("UPDATE sessions SET view_as_user=? WHERE token=?",
+                (1 if data.as_user else 0, token_hash(request.cookies.get(SESSION_COOKIE, ""))))
+    con.commit()
+    row = con.execute("SELECT * FROM users WHERE id=?", (user["id"],)).fetchone()
+    if data.as_user:
+        u = dict(row)
+        u.update(is_admin=0, can_edit=0, real_admin=1)
+        return public_user(u)
+    return public_user(row)
 
 
 @router.patch("/me")
@@ -207,7 +236,12 @@ def update_me(data: MeIn, user=Depends(get_current_user), con=Depends(get_db, sc
         s = user_settings(user)
         s.update(clean_settings(data.settings))
         con.execute("UPDATE users SET settings=? WHERE id=?", (dumps(s), user["id"]))
-    return public_user(con.execute("SELECT * FROM users WHERE id=?", (user["id"],)).fetchone())
+    if data.email is not None:
+        con.execute("UPDATE users SET email=? WHERE id=?", (clean_email(con, data.email, user["id"]), user["id"]))
+    row = dict(con.execute("SELECT * FROM users WHERE id=?", (user["id"],)).fetchone())
+    if "real_admin" in user.keys():  # still in "user view"
+        row.update(is_admin=0, can_edit=0, real_admin=1)
+    return public_user(row)
 
 
 class PasswordIn(BaseModel):
@@ -228,6 +262,7 @@ def change_password(data: PasswordIn, user=Depends(get_current_user), con=Depend
 # ------------------------------------------------------------------ admin
 class UserIn(BaseModel):
     username: str | None = None
+    email: str | None = None
     password: str | None = None
     display_name: str | None = None
     is_admin: bool | None = None
@@ -237,7 +272,7 @@ class UserIn(BaseModel):
 @router.get("/users")
 def list_users(admin=Depends(require_admin), con=Depends(get_db, scope="function")):
     rows = con.execute(
-        "SELECT u.id, u.username, u.display_name, u.is_admin, u.can_edit, u.created_at, "
+        "SELECT u.id, u.username, u.display_name, u.email, u.is_admin, u.can_edit, u.created_at, "
         "(SELECT MAX(reviewed_at) FROM review_log l WHERE l.user_id=u.id) AS last_active, "
         "(SELECT COUNT(*) FROM review_log l WHERE l.user_id=u.id) AS reviews, "
         "(SELECT COUNT(*) FROM courses c WHERE c.owner_id=u.id) AS courses "
@@ -252,12 +287,13 @@ def create_user(data: UserIn, admin=Depends(require_admin), con=Depends(get_db, 
         raise HTTPException(400, "invalid_credentials_format")
     if con.execute("SELECT 1 FROM users WHERE username=?", (data.username.strip(),)).fetchone():
         raise HTTPException(400, "username_taken")
+    email = clean_email(con, data.email, required=False)  # optional here; they're asked on first sign-in
     cur = con.execute(
-        "INSERT INTO users(username, password_hash, display_name, is_admin, can_edit, lang, settings, created_at)"
-        " VALUES (?,?,?,?,?,?, '{}', ?)",
+        "INSERT INTO users(username, password_hash, display_name, is_admin, can_edit, lang, settings, created_at, email)"
+        " VALUES (?,?,?,?,?,?, '{}', ?, ?)",
         (
             data.username.strip(), hash_password(data.password), (data.display_name or data.username).strip(),
-            int(bool(data.is_admin)), int(bool(data.can_edit)), admin["lang"], now(),
+            int(bool(data.is_admin)), int(bool(data.can_edit)), admin["lang"], now(), email,
         ),
     )
     con.execute("UPDATE users SET settings=? WHERE id=?", (new_user_settings(con), cur.lastrowid))
@@ -276,6 +312,8 @@ def update_user(user_id: int, data: UserIn, admin=Depends(require_admin), con=De
         con.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
     if data.display_name is not None:
         con.execute("UPDATE users SET display_name=? WHERE id=?", (data.display_name.strip(), user_id))
+    if data.email is not None:
+        con.execute("UPDATE users SET email=? WHERE id=?", (clean_email(con, data.email, user_id, required=False), user_id))
     if data.is_admin is not None and user_id != admin["id"]:
         con.execute("UPDATE users SET is_admin=? WHERE id=?", (int(data.is_admin), user_id))
     if data.can_edit is not None:

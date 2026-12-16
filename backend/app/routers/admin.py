@@ -61,6 +61,33 @@ def all_courses(admin=Depends(require_admin), con=Depends(get_db, scope="functio
            ORDER BY CASE c.visibility WHEN 'featured' THEN 0 WHEN 'public' THEN 1 ELSE 2 END, c.position, c.id"""))
 
 
+class OrderIn(BaseModel):
+    ids: list[int]
+
+
+@router.put("/admin/featured-order")
+def featured_order(data: OrderIn, admin=Depends(require_admin), con=Depends(get_db, scope="function")):
+    """Order of the featured courses everywhere they're listed (Discover, course switcher)."""
+    featured = {r[0] for r in con.execute("SELECT id FROM courses WHERE visibility='featured'")}
+    ordered = [i for i in data.ids if i in featured]
+    ordered += sorted(featured - set(ordered))
+    for pos, cid in enumerate(ordered):
+        con.execute("UPDATE courses SET position=? WHERE id=?", (pos, cid))
+    return {"ok": True, "ids": ordered}
+
+
+@router.get("/admin/study-rules")
+def get_study_rules(admin=Depends(require_admin)):
+    from ..common import DEFAULT_SETTINGS, STUDY_RULE_KEYS, study_rules
+    return {"rules": study_rules(), "defaults": {k: DEFAULT_SETTINGS[k] for k in STUDY_RULE_KEYS}}
+
+
+@router.put("/admin/study-rules")
+def put_study_rules(data: dict, admin=Depends(require_admin), con=Depends(get_db, scope="function")):
+    from ..common import save_study_rules
+    return {"rules": save_study_rules(con, data or {})}
+
+
 class SiteIn(BaseModel):
     site_name: str | None = None
     allow_registration: bool | None = None

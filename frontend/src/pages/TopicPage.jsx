@@ -9,6 +9,7 @@ import { BackLink, CategoryChip, ErrorBox, Spinner, Tabs } from '../components/u
 import { useAuth, useLoad, useT, useToast } from '../context'
 import { CATEGORIES, pct, systemName } from '../util'
 import { TopicForm } from './SystemPage'
+import { SkdiChip } from '../components/Skdi'
 
 export default function TopicPage() {
   const { id } = useParams()
@@ -58,7 +59,7 @@ export default function TopicPage() {
         <div>
           <p className="muted small">
             {topic.unit && <>{topic.unit} · </>}
-            {t('kind_topic_' + topic.kind)}
+            {t('kind_topic_' + topic.kind)} <SkdiChip level={topic.skdi} />
           </p>
           <h1>{topic.name}</h1>
           {topic.name_en && <p className="muted">{topic.name_en}</p>}

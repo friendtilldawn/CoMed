@@ -6,6 +6,7 @@ import { ResourceList, VideoList } from '../components/Resources'
 import { Bar, CategoryChip, Empty, ErrorBox, Field, Spinner, Tabs } from '../components/ui'
 import { useAuth, useLoad, useT, useToast } from '../context'
 import { CATEGORIES, formatDuration, pct, systemName } from '../util'
+import { formatSeconds } from '../components/studyClock'
 
 // ------------------------------------------------------------------ Library (all guidelines & videos)
 export function Library() {
@@ -198,6 +199,23 @@ export function Stats() {
         <div className="stat-tile"><b>{d.total_reviews.toLocaleString()}</b><span>{t('total_reviews')}</span><small className="muted">{formatDuration(d.total_time_ms, lang)}</small></div>
         <div className="stat-tile"><b>{d.retention_30 == null ? '—' : `${Math.round(d.retention_30 * 100)}%`}</b><span>{t('retention_30')}</span><small className="muted">{t('n_reviews', { n: d.retention_n })}</small></div>
       </div>
+
+      {d.time && (
+        <section className="panel study-time">
+          <h2 className="section-title">{t('study_time')}</h2>
+          <div className="time-tiles">
+            <div><b>{formatSeconds(d.time.today, lang)}</b><span>{t('today_short')}</span></div>
+            <div><b>{formatSeconds(d.time.week, lang)}</b><span>{t('this_week')}</span></div>
+            <div><b>{formatSeconds(d.time.all, lang)}</b><span>{t('all_time')}</span></div>
+          </div>
+          <div className="time-split small">
+            {['cards', 'reading', 'questions'].map((k) => (
+              <span key={k} className={`time-k k-${k}`}><i />{t('time_' + k)} · {formatSeconds(d.time.week_by_kind[k], lang)}</span>
+            ))}
+          </div>
+          <p className="small muted">{t('study_time_hint')}</p>
+        </section>
+      )}
 
       <section className="panel">
         <h2 className="section-title">{t('activity')}</h2>

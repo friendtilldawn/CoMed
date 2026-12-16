@@ -14,7 +14,7 @@ function LangSwitch() {
   )
 }
 
-const EMPTY = { username: '', password: '', confirm: '', display_name: '', invite: '', seed_outline: true, seed_demo: true }
+const EMPTY = { username: '', email: '', password: '', confirm: '', display_name: '', invite: '', seed_outline: true, seed_demo: true }
 
 // Invite links look like /join/ABCD-EFGH (or ?invite=ABCD-EFGH).
 function inviteFromUrl() {
@@ -75,7 +75,7 @@ export default function AuthPage({ setup }) {
     }
     setBusy(true)
     try {
-      const body = { username: f.username, password: f.password, display_name: f.display_name, lang }
+      const body = { username: f.username, email: f.email, password: f.password, display_name: f.display_name, lang }
       const r = setup
         ? await api.post('/api/auth/setup', { ...body, seed_outline: f.seed_outline, seed_demo: f.seed_demo })
         : register
@@ -116,9 +116,16 @@ export default function AuthPage({ setup }) {
           </label>
         )}
         <label className="field">
-          <span className="field-label">{t('username')}</span>
+          <span className="field-label">{newAccount ? t('username') : t('username_or_email')}</span>
           <input value={f.username} onChange={set('username')} autoComplete="username" required minLength={2} autoCapitalize="none" autoCorrect="off" spellCheck={false} />
         </label>
+        {newAccount && (
+          <label className="field">
+            <span className="field-label">{t('email')}</span>
+            <input type="email" value={f.email} onChange={set('email')} autoComplete="email" required={register} inputMode="email" autoCapitalize="none" spellCheck={false} />
+            <span className="field-hint">{t('email_hint')}</span>
+          </label>
+        )}
         <label className="field">
           <span className="field-label">{t('password')}</span>
           <input type="password" value={f.password} onChange={set('password')} autoComplete={newAccount ? 'new-password' : 'current-password'} required minLength={6} />
@@ -142,6 +149,45 @@ export default function AuthPage({ setup }) {
           {newAccount ? t('create_account') : t('sign_in')}
         </button>
         {!setup && !canRegister && <p className="small muted auth-note">{t('ask_admin_for_account')}</p>}
+      </form>
+    </div>
+  )
+}
+
+/** Accounts made before email was required are asked once, right after they sign in. */
+export function EmailGate() {
+  const { t, errorText } = useT()
+  const { setUser, user, logout } = useAuth()
+  const [email, setEmail] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState(null)
+  const submit = async (e) => {
+    e.preventDefault()
+    setBusy(true)
+    setError(null)
+    try {
+      const me = await api.patch('/api/me', { email })
+      setUser({ ...user, ...me })
+    } catch (err) {
+      setError(errorText(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div className="auth">
+      <form className="auth-card" onSubmit={submit}>
+        <Brand />
+        <h1>{t('email_gate_title')}</h1>
+        <p className="muted">{t('email_gate_text', { name: user.display_name })}</p>
+        <label className="field">
+          <span className="field-label">{t('email')}</span>
+          <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="email" required autoFocus inputMode="email" autoCapitalize="none" spellCheck={false} />
+          <span className="field-hint">{t('email_hint')}</span>
+        </label>
+        {error && <p className="form-error" role="alert">{error}</p>}
+        <button className="btn btn-primary btn-block" disabled={busy || !email.trim()}>{t('save_and_continue')}</button>
+        <button type="button" className="btn btn-ghost btn-block" onClick={logout}>{t('sign_out')}</button>
       </form>
     </div>
   )

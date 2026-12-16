@@ -3,7 +3,8 @@ import { useMemo, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api } from '../api'
 import Icon from '../components/Icon'
-import { Avatar, bannerBg, statusText, StatusDot, useSocialCounts } from '../components/Social'
+import { Avatar, bannerBg, statusText, StatusDot, StatusSelect, useSocialCounts } from '../components/Social'
+import { formatSeconds } from '../components/studyClock'
 import { ConfirmButton, Empty, ErrorBox, Modal, Spinner, Tabs } from '../components/ui'
 import { useAuth, useLoad, useT, useToast } from '../context'
 
@@ -119,13 +120,7 @@ export function MyStatus({ me, onChanged }) {
           <StatusLine p={me?.presence} className="small" />
         </span>
       </Link>
-      <div className="segmented status-picker" role="radiogroup" aria-label={t('my_status')}>
-        {[['auto', 'online'], ['dnd', 'dnd'], ['invisible', 'offline']].map(([m, dot]) => (
-          <button key={m} role="radio" aria-checked={mode === m} className={mode === m ? 'on' : ''} onClick={() => set(m)}>
-            <StatusDot status={dot} size={10} /> {t('smode_' + m)}
-          </button>
-        ))}
-      </div>
+      <StatusSelect value={mode} onChange={set} />
     </div>
   )
 }
@@ -260,6 +255,7 @@ export function Profile() {
             ['layers', p.stats.learned, t('cards_learned')],
             ['star', p.stats.mature, t('mature')],
             ['repeat', p.stats.reviews_7d, t('reviews_7d')],
+            ['clock', formatSeconds(p.stats.seconds_7d || 0, lang), t('study_time_7d')],
             ['users', p.friends, t('friends')],
           ].map(([icon, n, label]) => (
             <div key={label} className="stat-tile panel">

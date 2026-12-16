@@ -42,18 +42,18 @@ def _reindex(con, card_id):
         index_card(con, c)
 
 
-def insert_basic(con, topic_id, front, back, extra="", category="other", tags="", source="manual"):
+def insert_basic(con, topic_id, front, back, extra="", category="other", tags="", source="manual", fmt="md"):
     cur = con.execute(
         "INSERT INTO cards(topic_id, type, format, front, back, extra, category, tags, position, source, created_at, updated_at)"
-        " VALUES (?, 'basic', 'md', ?,?,?,?,?,?,?,?,?)",
-        (topic_id, front, back, extra or "", category, tags or "",
+        " VALUES (?, 'basic', ?, ?,?,?,?,?,?,?,?,?)",
+        (topic_id, fmt, front, back, extra or "", category, tags or "",
          next_position(con, "cards", "topic_id=?", (topic_id,)), source, now(), now()),
     )
     _reindex(con, cur.lastrowid)
     return cur.lastrowid
 
 
-def save_cloze_group(con, topic_id, group_id, text, extra="", category="other", tags="", source="manual"):
+def save_cloze_group(con, topic_id, group_id, text, extra="", category="other", tags="", source="manual", fmt=None):
     nums = cloze_numbers(text)
     if not nums:
         raise HTTPException(400, "no_cloze_found")
@@ -64,14 +64,14 @@ def save_cloze_group(con, topic_id, group_id, text, extra="", category="other", 
         if n in existing:
             cid = existing[n]["id"]
             con.execute(
-                "UPDATE cards SET front=?, extra=?, category=?, tags=?, updated_at=? WHERE id=?",
-                (text, extra or "", category, tags or "", now(), cid),
+                "UPDATE cards SET front=?, extra=?, category=?, tags=?, format=COALESCE(?, format), updated_at=? WHERE id=?",
+                (text, extra or "", category, tags or "", fmt, now(), cid),
             )
         else:
             cid = con.execute(
                 "INSERT INTO cards(topic_id, type, format, front, back, extra, cloze_ord, group_id, category, tags, position, source, created_at, updated_at)"
-                " VALUES (?, 'cloze', 'md', ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (topic_id, text, extra or "", n, group_id, category, tags or "", base_pos, source, now(), now()),
+                " VALUES (?, 'cloze', ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (topic_id, fmt or "md", text, extra or "", n, group_id, category, tags or "", base_pos, source, now(), now()),
             ).lastrowid
         ids.append(cid)
         _reindex(con, cid)
@@ -90,6 +90,11 @@ class CardIn(BaseModel):
     extra: str | None = None
     category: str | None = None
     tags: str | None = None
+    format: str | None = None  # 'md' | 'html' (the visual editor saves HTML)
+
+
+def _fmt(v):
+    return v if v in ("md", "html") else None
 
 
 @router.get("/topics/{topic_id}/cards")
@@ -126,12 +131,13 @@ def create_card(data: CardIn, user=Depends(get_current_user), con=Depends(get_db
     edit_topic(con, user, data.topic_id)
     category = normalize_category(data.category)
     front = (data.front or "").strip()
-    if not front:
+    if not front or (_fmt(data.format) == "html" and not re.sub(r"<[^>]+>|&nbsp;|\s", "", front) and "<img" not in front):
         raise HTTPException(400, "front_required")
-    if data.type == "cloze" or cloze_numbers(front):
-        ids = save_cloze_group(con, data.topic_id, uuid.uuid4().hex, front, data.extra or "", category, data.tags or "")
+    fmt = _fmt(data.format) or "md"
+    if data.type == "cloze" or (data.type != "basic" and cloze_numbers(front)):
+        ids = save_cloze_group(con, data.topic_id, uuid.uuid4().hex, front, data.extra or "", category, data.tags or "", fmt=fmt)
         return {"ids": ids}
-    cid = insert_basic(con, data.topic_id, front, (data.back or "").strip(), data.extra or "", category, data.tags or "")
+    cid = insert_basic(con, data.topic_id, front, (data.back or "").strip(), data.extra or "", category, data.tags or "", fmt=fmt)
     return {"ids": [cid]}
 
 
@@ -150,9 +156,11 @@ def update_card(card_id: int, data: CardIn, user=Depends(get_current_user), con=
         text = data.front if data.front is not None else c["front"]
         extra = data.extra if data.extra is not None else c["extra"]
         topic_id = data.topic_id or c["topic_id"]
-        ids = save_cloze_group(con, topic_id, c["group_id"], text, extra, category, tags)
+        ids = save_cloze_group(con, topic_id, c["group_id"], text, extra, category, tags, fmt=_fmt(data.format))
         return {"ids": ids}
     fields = {"category": category, "tags": tags, "updated_at": now()}
+    if _fmt(data.format):
+        fields["format"] = data.format
     for f in ("front", "back", "extra"):
         v = getattr(data, f)
         if v is not None:

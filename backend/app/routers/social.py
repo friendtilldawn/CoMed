@@ -147,7 +147,7 @@ def _resolve_study_course(con, user, data: PresenceIn):
     return cid
 
 
-def _counts(con, uid) -> dict:
+def _counts(con, uid, user=None) -> dict:
     i_blocked, _ = _block_sets(con, uid)
     unread_rows = con.execute(
         "SELECT sender_id, COUNT(*) FROM messages WHERE recipient_id=? AND read_at IS NULL GROUP BY sender_id", (uid,)).fetchall()
@@ -156,7 +156,11 @@ def _counts(con, uid) -> dict:
         "SELECT COUNT(*) FROM friendships f WHERE f.addressee_id=? AND f.status='pending' "
         "AND f.requester_id NOT IN (SELECT blocked_id FROM blocks WHERE blocker_id=?)", (uid, uid)).fetchone()[0]
     notes = con.execute("SELECT COUNT(*) FROM notifications WHERE user_id=? AND read_at IS NULL", (uid,)).fetchone()[0]
-    return {"unread": unread, "requests": requests, "notifications": notes}
+    out = {"unread": unread, "requests": requests, "notifications": notes}
+    if user is not None:
+        from .reports import open_report_count
+        out["to_fix"] = open_report_count(con, user)
+    return out
 
 
 @router.post("/presence")
@@ -164,7 +168,7 @@ def heartbeat(data: PresenceIn, user=Depends(get_current_user), con=Depends(get_
     cid = _resolve_study_course(con, user, data) if data.studying and data.state != "idle" else None
     state = "idle" if data.state == "idle" else ("studying" if cid else "online")
     con.execute("UPDATE users SET last_seen=?, presence=?, presence_course_id=? WHERE id=?", (now(), state, cid, user["id"]))
-    return {**_counts(con, user["id"]), "status_mode": user["status_mode"] or "auto"}
+    return {**_counts(con, user["id"], user), "status_mode": user["status_mode"] or "auto"}
 
 
 @router.post("/presence/leave")
@@ -176,7 +180,7 @@ def leave(user=Depends(get_current_user), con=Depends(get_db, scope="function"))
 
 @router.get("/social/counts")
 def counts(user=Depends(get_current_user), con=Depends(get_db, scope="function")):
-    return _counts(con, user["id"])
+    return _counts(con, user["id"], user)
 
 
 # ------------------------------------------------------------------ my social settings / profile images
@@ -298,6 +302,9 @@ def profile(uid: int, user=Depends(get_current_user), con=Depends(get_db, scope=
                          (uid,)).fetchone()[0]
     week = con.execute("SELECT COUNT(*) FROM review_log WHERE user_id=? AND reviewed_at>? AND mode!='drill'",
                        (uid, now() - 7 * 86400)).fetchone()[0]
+    from datetime import date as _date, timedelta as _td
+    week_secs = con.execute("SELECT COALESCE(SUM(seconds),0) FROM study_time WHERE user_id=? AND day>=?",
+                            (uid, (_date.today() - _td(days=6)).isoformat())).fetchone()[0]
     courses = [dict(r) for r in con.execute(
         "SELECT c.id, c.title, c.icon, c.visibility FROM course_members m JOIN courses c ON c.id=m.course_id "
         "WHERE m.user_id=? AND c.visibility IN ('public','featured') ORDER BY c.visibility DESC, c.title", (uid,))]
@@ -305,7 +312,8 @@ def profile(uid: int, user=Depends(get_current_user), con=Depends(get_db, scope=
                           (uid, uid)).fetchone()[0]
     ok, reason = can_message(con, user, u, rel)
     return out | {
-        "stats": {"streak": streak, "longest": longest, "learned": learned, "mature": mature, "reviews_7d": week},
+        "stats": {"streak": streak, "longest": longest, "learned": learned, "mature": mature, "reviews_7d": week,
+                  "seconds_7d": week_secs},
         "courses": courses, "friends": friends, "can_message": ok, "message_block_reason": reason,
         "joined": u["created_at"],
     }
@@ -555,6 +563,9 @@ def join_from_invite(mid: int, user=Depends(get_current_user), con=Depends(get_d
     if not sender or not course or not _can_invite(con, sender, course) or _hidden_from(con, user["id"], sender["id"]):
         raise HTTPException(403, "invite_no_longer_valid")
     if not is_member(con, user, course["id"]):
+        if course["visibility"] != "private" and (course["join_policy"] or "open") == "closed" \
+                and course["owner_id"] != user["id"] and not user["is_admin"]:
+            raise HTTPException(403, "join_closed")  # an invite gets past a join code, not a closed course
         enroll(con, user["id"], course["id"], share=user_settings(user).get("share_progress_default", True))
     return {"course_id": course["id"]}
 

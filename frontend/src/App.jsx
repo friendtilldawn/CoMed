@@ -2,7 +2,7 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
 import Layout from './components/Layout'
 import { Spinner } from './components/ui'
 import { AuthProvider, I18nProvider, ToastProvider, useAuth, useTheme } from './context'
-import AuthPage from './pages/Auth'
+import AuthPage, { EmailGate } from './pages/Auth'
 import Home from './pages/Home'
 import { ImportPage, Library, Search, Stats } from './pages/Misc'
 import { NoteEditor, NoteView } from './pages/Notes'
@@ -14,6 +14,8 @@ import { CoursePage, Discover, LearnRedirect } from './pages/Courses'
 import TopicPage from './pages/TopicPage'
 import { People, Profile } from './pages/People'
 import Messages from './pages/Messages'
+import FixPage from './pages/Fix'
+import CardStudio from './pages/CardStudio'
 import { PresenceProvider } from './components/Social'
 
 function Gate() {
@@ -22,12 +24,15 @@ function Gate() {
   if (loading) return <div className="boot"><Spinner /></div>
   if (needsSetup) return <AuthPage setup />
   if (!user) return <AuthPage />
+  if (user.needs_email) return <EmailGate />
   return (
     <PresenceProvider>
     <Routes>
       <Route path="/study/learn" element={<LearnSession />} />
       <Route path="/study/review" element={<ReviewSession />} />
       <Route path="/study/drill" element={<DrillSession />} />
+      <Route path="/topics/:id/cards/new" element={<CardStudio />} />
+      <Route path="/cards/:cardId/edit" element={<CardStudio />} />
       <Route element={<Layout />}>
         <Route index element={<Home />} />
         <Route path="learn" element={<LearnRedirect />} />
@@ -45,6 +50,7 @@ function Gate() {
         <Route path="stats" element={<Stats />} />
         <Route path="import" element={<ImportPage />} />
         <Route path="settings" element={<Settings />} />
+        <Route path="fix" element={<FixPage />} />
         <Route path="people" element={<People />} />
         <Route path="people/:id" element={<Profile />} />
         <Route path="messages" element={<Messages />} />

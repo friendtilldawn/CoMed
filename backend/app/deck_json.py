@@ -16,7 +16,7 @@ import uuid
 import zipfile
 from urllib.parse import unquote
 
-from .common import infer_category_from_tags, next_position, normalize_category
+from .common import infer_category_from_tags, next_position, normalize_category, parse_skdi, skdi_from_tags, skdi_rank
 from .db import MEDIA_DIR, now
 from .emoji_guess import guess_emoji
 
@@ -130,6 +130,8 @@ def validate(deck: dict) -> dict:
         "id": _s(c.get("id"), "course.id", 120), "name": _s(c.get("name") or c.get("title"), "course.name", 120, True).strip(),
         "emoji": _s(c.get("emoji") or c.get("icon"), "course.emoji", 16).strip(), "color": _s(c.get("color"), "course.color", 16),
         "description": _s(c.get("description"), "course.description", 2000),
+        "notes": _notes(c.get("notes"), "course"), "resources": _resources(c.get("resources"), "course"),
+        "videos": _videos(c.get("videos"), "course"),
     }, "subtopics": []}
     n_cards = n_topics = 0
     for i, st in enumerate(_list(deck.get("subtopics"), "subtopics")):
@@ -148,6 +150,7 @@ def validate(deck: dict) -> dict:
             kind = (tp.get("kind") or "disease").strip().lower()
             topic = {"id": _s(tp.get("id"), f"{tw}.id", 120), "title": _s(tp.get("title") or tp.get("name"), f"{tw}.title", 200, True).strip(),
                      "kind": kind if kind in KINDS else "disease", "description": _s(tp.get("description"), f"{tw}.description", 4000),
+                     "skdi": parse_skdi(tp.get("skdi")),
                      "notes": _notes(tp.get("notes"), tw), "resources": _resources(tp.get("resources"), tw),
                      "videos": _videos(tp.get("videos"), tw), "cards": []}
             for k, cd in enumerate(_list(tp.get("cards"), f"{tw}.cards")):
@@ -303,6 +306,8 @@ def import_deck(con, user, deck: dict, media: dict | None = None, mode: str = "c
                             (c["name"], c["emoji"], c["color"], c["description"], c["description"], now(), cid))
         course_icon = (con.execute("SELECT icon FROM courses WHERE id=?", (cid,)).fetchone() or [None])[0]
         m = _Media(media or {}, write=not dry_run, con=con, course_id=cid)
+        if mode == "course":
+            _materials(con, None, None, c, m, course_id=cid)
         for spos, st in enumerate(d["subtopics"]):
             sid = _upsert_subtopic(con, cid, st, spos, mode, course_icon, stats)
             _materials(con, sid, None, st, m)
@@ -364,15 +369,26 @@ def _upsert_topic(con, cid, sid, tp, pos, stats) -> int:
                           (cid, tp["id"])).fetchone()
     if not row:
         row = con.execute("SELECT * FROM topics WHERE system_id=? AND lower(name)=lower(?)", (sid, tp["title"])).fetchone()
+    skdi = tp.get("skdi") or _skdi_of_cards(tp)
     if row:
         con.execute("UPDATE topics SET system_id=?, name=?, kind=?, position=?, description=CASE WHEN ?!='' THEN ? ELSE description END, "
-                    "ext_id=COALESCE(?, ext_id) WHERE id=?",
-                    (sid, tp["title"], tp["kind"], pos, tp["description"], tp["description"], tp["id"] or None, row["id"]))
+                    "ext_id=COALESCE(?, ext_id), skdi=COALESCE(?, skdi) WHERE id=?",
+                    (sid, tp["title"], tp["kind"], pos, tp["description"], tp["description"], tp["id"] or None, skdi, row["id"]))
         stats["topics"]["updated"] += 1
         return row["id"]
     stats["topics"]["new"] += 1
-    return con.execute("INSERT INTO topics(system_id, name, unit, kind, position, description, ext_id, created_at) VALUES (?,?,?,?,?,?,?,?)",
-                       (sid, tp["title"], "", tp["kind"], pos, tp["description"], tp["id"] or _new_id(tp["title"]), now())).lastrowid
+    return con.execute("INSERT INTO topics(system_id, name, unit, kind, position, description, ext_id, created_at, skdi) VALUES (?,?,?,?,?,?,?,?,?)",
+                       (sid, tp["title"], "", tp["kind"], pos, tp["description"], tp["id"] or _new_id(tp["title"]), now(), skdi)).lastrowid
+
+
+def _skdi_of_cards(tp) -> str | None:
+    """No "skdi" on the topic: take the highest level named in its cards' tags (e.g. SKDI::4A)."""
+    best = None
+    for c in tp.get("cards") or []:
+        lv = skdi_from_tags(c.get("tags") or "")
+        if lv and (best is None or skdi_rank(lv) < skdi_rank(best)):
+            best = lv
+    return best
 
 
 def _upsert_card(con, cid, tid, card, pos, m, stats):
@@ -417,17 +433,17 @@ def _upsert_card(con, cid, tid, card, pos, m, stats):
             con.execute("DELETE FROM cards WHERE id=?", (r["id"],))
 
 
-def _materials(con, sid, tid, item, m):
-    scope = "topic_id=?" if tid else "system_id=? AND topic_id IS NULL"
-    key = tid if tid else sid
+def _materials(con, sid, tid, item, m, course_id=None):
+    scope = "topic_id=?" if tid else "system_id=? AND topic_id IS NULL" if sid else "course_id=? AND system_id IS NULL"
+    key = tid if tid else sid if sid else course_id
     for n in item["notes"]:
         body = m.rewrite(n["body"])
         row = con.execute(f"SELECT id FROM notes WHERE {scope} AND kind=?", (key, n["kind"])).fetchone()
         if row:
             con.execute("UPDATE notes SET title=?, body=?, updated_at=? WHERE id=?", (n["title"], body, now(), row["id"]))
         else:
-            con.execute("INSERT INTO notes(system_id, topic_id, kind, title, body, updated_at) VALUES (?,?,?,?,?,?)",
-                        (sid, tid, n["kind"], n["title"], body, now()))
+            con.execute("INSERT INTO notes(course_id, system_id, topic_id, kind, title, body, updated_at) VALUES (?,?,?,?,?,?,?)",
+                        (course_id, sid, tid, n["kind"], n["title"], body, now()))
     for r in item["resources"]:
         row = con.execute(f"SELECT id FROM resources WHERE {scope} AND (url=? AND ?!='' OR title=?)",
                           (key, r["url"], r["url"], r["title"])).fetchone()
@@ -435,8 +451,8 @@ def _materials(con, sid, tid, item, m):
         if row:
             con.execute("UPDATE resources SET kind=?, title=?, organization=?, year=?, url=?, description=? WHERE id=?", (*vals, row["id"]))
         else:
-            con.execute("INSERT INTO resources(system_id, topic_id, kind, title, organization, year, url, description, position, created_at) "
-                        "VALUES (?,?,?,?,?,?,?,?,?,?)", (sid, tid, *vals, next_position(con, "resources", scope, (key,)), now()))
+            con.execute("INSERT INTO resources(course_id, system_id, topic_id, kind, title, organization, year, url, description, position, created_at) "
+                        "VALUES (?,?,?,?,?,?,?,?,?,?,?)", (course_id, sid, tid, *vals, next_position(con, "resources", scope, (key,)), now()))
     for v in item["videos"]:
         from .routers.content import parse_youtube
         vid, lst, start = parse_youtube(v["url"])
@@ -444,8 +460,8 @@ def _materials(con, sid, tid, item, m):
         if row:
             con.execute("UPDATE videos SET title=?, description=? WHERE id=?", (v["title"], v["description"], row["id"]))
         else:
-            con.execute("INSERT INTO videos(system_id, topic_id, title, url, video_id, list_id, start_seconds, description, position, created_at) "
-                        "VALUES (?,?,?,?,?,?,?,?,?,?)", (sid, tid, v["title"], v["url"], vid, lst, start or 0, v["description"],
+            con.execute("INSERT INTO videos(course_id, system_id, topic_id, title, url, video_id, list_id, start_seconds, description, position, created_at) "
+                        "VALUES (?,?,?,?,?,?,?,?,?,?,?)", (course_id, sid, tid, v["title"], v["url"], vid, lst, start or 0, v["description"],
                                                        next_position(con, "videos", scope, (key,)), now()))
 
 
@@ -469,7 +485,8 @@ def export_course(con, course_id: int) -> tuple[dict, set]:
         return text or ""
 
     def mats(sid, tid):
-        scope, key = ("topic_id=?", tid) if tid else ("system_id=? AND topic_id IS NULL", sid)
+        scope, key = ("topic_id=?", tid) if tid else ("system_id=? AND topic_id IS NULL", sid) if sid else \
+            ("course_id=? AND system_id IS NULL", course_id)
         notes = [{"kind": n["kind"], "title": n["title"] or "", "body": track(n["body"])}
                  for n in con.execute(f"SELECT * FROM notes WHERE {scope} ORDER BY id", (key,))]
         res = [{k: r[k] for k in ("kind", "title", "organization", "year", "url", "description") if r[k] not in (None, "")}
@@ -487,6 +504,7 @@ def export_course(con, course_id: int) -> tuple[dict, set]:
     deck = {"format": FORMAT, "version": VERSION, "exported_at": now(),
             "course": {"id": _ensure_ext(con, "courses", c, c["title"]), "name": c["title"], "emoji": c["icon"] or "",
                        "color": c["color"] or "", "description": c["description"] or ""}, "subtopics": []}
+    deck["course"].update(mats(None, None))
     for s in con.execute("SELECT * FROM systems WHERE course_id=? ORDER BY position, id", (course_id,)).fetchall():
         sub = {"id": _ensure_ext(con, "systems", s, s["name"]), "name": s["name"], "emoji": s["icon"] or "", "color": s["color"] or ""}
         if s["description"]:
@@ -495,6 +513,8 @@ def export_course(con, course_id: int) -> tuple[dict, set]:
         sub["roadmap"] = []
         for t in con.execute("SELECT * FROM topics WHERE system_id=? ORDER BY position, id", (s["id"],)).fetchall():
             tp = {"id": _ensure_ext(con, "topics", t, t["name"]), "title": t["name"], "kind": t["kind"] or "disease"}
+            if t["skdi"]:
+                tp["skdi"] = t["skdi"]
             if t["description"]:
                 tp["description"] = t["description"]
             tp.update(mats(s["id"], t["id"]))
