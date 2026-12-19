@@ -159,8 +159,11 @@ def import_any(
 
 @router.get("/courses/{course_id}/export")
 def export_course(course_id: int, fmt: str = "json", user=Depends(get_current_user), con=Depends(get_db, scope="function")):
-    """JSON (text and structure) or .comed (zip with the images and audio too). Anyone who can open the course."""
+    """JSON (text and structure) or .comed (zip with the images and audio too). Admins and the course's owner."""
     course = require_view(con, user, course_id)
+    from ..perms import can_copy
+    if not can_copy(con, user, course):
+        raise HTTPException(403, "forbidden")
     deck, media = deck_json.export_course(con, course_id)
     import json
     import re

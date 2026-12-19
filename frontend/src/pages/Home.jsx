@@ -185,7 +185,7 @@ export default function Home() {
         <div className="week-bars">
           {d.week.map((w) => (
             <div key={w.date} className="week-col" title={`${w.date}: ${w.count}`}>
-              <div className="week-bar" style={{ height: `${Math.max(4, (w.count / maxWeek) * 64)}px`, opacity: w.count ? 1 : 0.35 }} />
+              <div className="week-track"><div className="week-bar" style={{ height: `${Math.max(6, (w.count / maxWeek) * 100)}%`, opacity: w.count ? 1 : 0.35 }} /></div>
               <span>{new Date(w.date + 'T00:00').toLocaleDateString(lang === 'id' ? 'id-ID' : 'en-GB', { weekday: 'narrow' })}</span>
             </div>
           ))}

@@ -7,6 +7,7 @@ import Icon from '../components/Icon'
 import { BackLink, ConfirmButton, ErrorBox, Markdown, Spinner } from '../components/ui'
 import { useAuth, useLoad, useT, useToast } from '../context'
 import { systemName } from '../util'
+import { PdfInline } from '../components/Pdf'
 
 const TOPIC_TEMPLATE = {
   id: `## Definisi
@@ -125,13 +126,14 @@ export function NoteView() {
       <BackLink to={back}>{n.topic ? n.topic.name : n.system ? `${n.system.icon} ${systemName(n.system, lang)}` : `${n.course?.icon || ''} ${n.course?.title || ''}`}</BackLink>
       <header className="note-head">
         <span className={`note-kind note-${n.kind}`}>{t('note_kind_' + n.kind)}</span>
+        {n.private && <span className="mine-pill" title={t('mine_only_you')}><Icon name="lock" size={12} /> {t('mine_short')}</span>}
         <h1>{n.title || t('untitled')}</h1>
         <div className="note-tools">
           <span className="muted small">{t('updated')} {new Date(n.updated_at * 1000).toLocaleDateString(lang === 'id' ? 'id-ID' : 'en-GB')}</span>
-          <div className="font-size" role="group" aria-label={t('text_size')}>
+          {n.body.trim() && <div className="font-size" role="group" aria-label={t('text_size')}>
             <button onClick={() => setScale((s) => Math.max(0.85, +(s - 0.1).toFixed(2)))}>A−</button>
             <button onClick={() => setScale((s) => Math.min(1.5, +(s + 0.1).toFixed(2)))}>A+</button>
-          </div>
+          </div>}
           {n.can_edit && (
             <Link to={`/notes/${n.id}/edit`} className="btn btn-small btn-ghost">
               <Icon name="edit" size={16} /> {t('edit')}
@@ -139,11 +141,14 @@ export function NoteView() {
           )}
         </div>
       </header>
+      {n.file_orig && (
+        <PdfInline url={`/api/note-files/${n.id}?v=${n.updated_at}`} title={n.title || n.file_orig} />
+      )}
       {n.body.trim() ? (
         <div style={{ '--note-scale': scale }}>
           <Markdown text={n.body} withToc className="note-prose" />
         </div>
-      ) : (
+      ) : !n.file_orig && (
         <p className="muted">{t('empty_note')}</p>
       )}
       {n.topic && (
@@ -175,6 +180,13 @@ export function NoteEditor() {
   const [dirty, setDirty] = useState(false)
   const [loaded, setLoaded] = useState(isNew)
   const [ctx, setCtx] = useState(null)
+  const [fileOrig, setFileOrig] = useState('') // the PDF already on the note
+  const [pdfFile, setPdfFile] = useState(null) // a new PDF picked here, uploaded on save
+  const [dropPdf, setDropPdf] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const wantsPdf = sp.get('pdf') === '1'
+  const [isPrivate, setIsPrivate] = useState(sp.get('private') === '1')
+  const fileRef = useRef(null)
   const ref = useRef(null)
 
   useEffect(() => {
@@ -197,6 +209,8 @@ export function NoteEditor() {
       setTitle(n.title || '')
       setKind(n.kind)
       setBody(n.body)
+      setFileOrig(n.file_orig || '')
+      setIsPrivate(!!n.private)
       setCtx({ topic: n.topic, system: n.system, course: n.course })
       setLoaded(true)
     })
@@ -214,23 +228,49 @@ export function NoteEditor() {
     return () => window.removeEventListener('beforeunload', warn)
   }, [dirty])
 
+  const sendPdf = async (noteId) => {
+    if (pdfFile) {
+      const fd = new FormData()
+      fd.append('file', pdfFile)
+      await api.form(`/api/notes/${noteId}/file`, fd)
+    } else if (dropPdf && fileOrig) await api.del(`/api/notes/${noteId}/file`)
+  }
   const save = async () => {
+    if (saving) return
+    setSaving(true)
     try {
       if (isNew) {
-        const r = await api.post('/api/notes', { title, kind, body, topic_id: topicId ? Number(topicId) : null, system_id: systemId ? Number(systemId) : null, course_id: courseId ? Number(courseId) : null })
+        const r = await api.post('/api/notes', { title, kind, body, private: isPrivate, topic_id: topicId ? Number(topicId) : null, system_id: systemId ? Number(systemId) : null, course_id: courseId ? Number(courseId) : null })
+        try {
+          await sendPdf(r.id)
+        } catch (e) {
+          toast(errorText(e), 'error')
+        }
         setDirty(false)
         toast(t('saved'))
         nav(`/notes/${r.id}`, { replace: true })
       } else {
         await api.patch(`/api/notes/${id}`, { title, kind, body })
+        await sendPdf(id)
         setDirty(false)
         toast(t('saved'))
         nav(`/notes/${id}`)
       }
     } catch (e) {
       toast(errorText(e), 'error')
+    } finally {
+      setSaving(false)
     }
   }
+  const pickPdf = (f) => {
+    if (!f) return
+    if (!/\.pdf$/i.test(f.name)) { toast(t('err_file_type_not_allowed'), 'error'); return }
+    setPdfFile(f)
+    setDropPdf(false)
+    setDirty(true)
+    if (isNew && (!title.trim() || title === ctx?.topic?.name || /^(Catatan|Notes|Ringkasan|Summary) /.test(title))) setTitle(f.name.replace(/\.pdf$/i, ''))
+  }
+
 
   useEffect(() => {
     const onKey = (e) => {
@@ -282,9 +322,23 @@ export function NoteEditor() {
     <div className="page editor-page">
       <header className="editor-head">
         <button className="btn btn-ghost btn-small" onClick={() => nav(-1)}><Icon name="left" size={16} /> {t('back')}</button>
-        <span className="muted small">{ctx?.topic?.name || (ctx?.system ? systemName(ctx.system, lang) : ctx?.course?.title)}</span>
-        <button className="btn btn-primary" onClick={save}>{t('save')}</button>
+        <span className="muted small">{isPrivate && <span className="mine-pill"><Icon name="lock" size={12} /> {t('mine_short')}</span>} {ctx?.topic?.name || (ctx?.system ? systemName(ctx.system, lang) : ctx?.course?.title)}</span>
+        <button className="btn btn-primary" onClick={save} disabled={saving}>{saving && pdfFile ? t('uploading') : t('save')}</button>
       </header>
+      <div className={`pdf-attach ${pdfFile || (fileOrig && !dropPdf) ? 'has' : ''} ${wantsPdf && isNew && !pdfFile ? 'wanted' : ''}`}>
+        <Icon name="pdf" size={22} />
+        <div className="pdf-attach-text">
+          {pdfFile ? <><b>{pdfFile.name}</b><span className="small muted">{(pdfFile.size / 1048576).toFixed(1)} MB · {t('pdf_will_upload')}</span></>
+            : fileOrig && !dropPdf ? <><b>{fileOrig}</b><span className="small muted">{t('pdf_attached')}</span></>
+              : <><b>{t('pdf_none')}</b><span className="small muted">{t('pdf_note_hint')}</span></>}
+        </div>
+        <input ref={fileRef} type="file" accept="application/pdf,.pdf" hidden onChange={(e) => { pickPdf(e.target.files?.[0]); e.target.value = '' }} />
+        <button type="button" className={`btn btn-small ${wantsPdf && isNew && !pdfFile ? 'btn-primary' : 'btn-ghost'}`} onClick={() => fileRef.current?.click()}>{pdfFile || (fileOrig && !dropPdf) ? t('replace') : t('choose_pdf')}</button>
+        {(pdfFile || (fileOrig && !dropPdf)) && (
+          <button type="button" className="icon-btn btn-danger" aria-label={t('remove')} title={t('remove')}
+            onClick={() => { if (pdfFile) setPdfFile(null); else setDropPdf(true); setDirty(true) }}><Icon name="x" size={18} /></button>
+        )}
+      </div>
       <input className="title-input" value={title} onChange={(e) => { setTitle(e.target.value); setDirty(true) }} placeholder={t('title')} />
       <div className="editor-meta">
         <select value={kind} onChange={(e) => { setKind(e.target.value); setDirty(true) }}>

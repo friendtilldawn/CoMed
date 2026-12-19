@@ -6,6 +6,7 @@ import { ReportDialog } from '../components/Reports'
 import Icon from '../components/Icon'
 import { captureStreak, StreakCelebration } from '../components/Celebrate'
 import { RATING_EMOJI, SwipeCard, SwipeTutorial, useSwipeEnabled } from '../components/Swipe'
+import { HighlighterButton, HlHtml, prefetchHighlights, useHighlighter } from '../components/Highlights'
 import { useStudyClock } from '../components/studyClock'
 import { CategoryChip, ErrorBox, Spinner } from '../components/ui'
 import { useAuth, useT, useToast } from '../context'
@@ -71,7 +72,7 @@ function Flashcard({ card, side, phaseLabel }) {
         <span className="muted small flashcard-topic">{card.system_icon} {card.topic_name}</span>
         {phaseLabel && <span className="phase-label small">{phaseLabel}</span>}
       </div>
-      <div className="prose card-content" dangerouslySetInnerHTML={{ __html: html }} />
+      <HlHtml kind="card" itemId={card.id} scope="card" html={html} className="prose card-content" />
     </article>
   )
 }
@@ -179,6 +180,7 @@ export function LearnSession() {
   const [error, setError] = useState(null)
   const [idx, setIdx] = useState(0)
   const [queue, setQueue] = useState([])
+  useEffect(() => { prefetchHighlights('card', queue.map((c) => c.id)) }, [queue])
   const [revealed, setRevealed] = useState(false)
   const [results, setResults] = useState({})
   const [answered, setAnswered] = useState(0)
@@ -211,6 +213,7 @@ export function LearnSession() {
   }, [])
 
   const cards = data?.cards || []
+  useEffect(() => { if (data?.cards) prefetchHighlights('card', data.cards.map((c) => c.id)) }, [data])
   const startQuiz = () => {
     setQueue(settings.shuffle_quiz ? shuffle(cards) : [...cards])
     setRevealed(false)
@@ -224,6 +227,7 @@ export function LearnSession() {
   }
   const flag = useFlag(current, setCurrent)
   const swipe = useSwipeEnabled()
+  const hl = useHighlighter()
   useStudyClock('cards', current?.course_id, phase === 'read' || phase === 'quiz')
   const reportRef = useRef(null)
   const dropCard = useCallback((c) => {
@@ -369,6 +373,7 @@ export function LearnSession() {
   return (
     <div className="study">
       <StudyTop onExit={exit} done={doneCount} total={total} label={phase === 'read' ? `${idx + 1}/${cards.length}` : `${queue.length}`}>
+        {current && <HighlighterButton />}
         {current && <CardTools card={current} onEdited={setCurrent} onFlag={flag} onSkip={skip} reportRef={reportRef} />}
       </StudyTop>
       <div className="stage">
@@ -381,7 +386,7 @@ export function LearnSession() {
           </>
         )}
         {phase === 'quiz' && current && (
-          <SwipeCard enabled={swipe} armed={revealed} onTap={() => setRevealed(true)} onSwipe={grade} resetKey={`${current.id}-${queue.length}-${revealed}`}>
+          <SwipeCard enabled={swipe && !hl.mode} armed={revealed} onTap={() => setRevealed(true)} onSwipe={grade} resetKey={`${current.id}-${queue.length}-${revealed}`}>
             <Flashcard card={current} side={revealed ? 'back' : 'front'} phaseLabel={t('quiz')} />
           </SwipeCard>
         )}
@@ -420,6 +425,7 @@ export function ReviewSession() {
   const nav = useNavigate()
   const [state, setState] = useState({ loading: true })
   const [queue, setQueue] = useState([])
+  useEffect(() => { prefetchHighlights('card', queue.map((c) => c.id)) }, [queue])
   const [revealed, setRevealed] = useState(false)
   const [stats, setStats] = useState({ done: 0, again: 0, ms: 0 })
   const [initialTotal, setInitialTotal] = useState(0)
@@ -448,6 +454,7 @@ export function ReviewSession() {
   const setCurrent = (c) => setQueue((q) => [c, ...q.slice(1)])
   const flag = useFlag(current, setCurrent)
   const swipe = useSwipeEnabled()
+  const hl = useHighlighter()
   useStudyClock('cards', current?.course_id, !!current)
   const reportRef = useRef(null)
   const dropCard = useCallback((c) => {
@@ -539,10 +546,11 @@ export function ReviewSession() {
         <button className="icon-btn" onClick={undo} disabled={!stats.done} aria-label={t('undo')} title={`${t('undo')} (U)`}>
           <Icon name="undo" />
         </button>
+        <HighlighterButton />
         <CardTools card={current} onEdited={setCurrent} onFlag={flag} onSkip={skip} reportRef={reportRef} />
       </StudyTop>
       <div className="stage">
-        <SwipeCard enabled={swipe} armed={revealed} onTap={() => setRevealed(true)} onSwipe={grade} resetKey={`${current.id}-${stats.done}-${revealed}`}>
+        <SwipeCard enabled={swipe && !hl.mode} armed={revealed} onTap={() => setRevealed(true)} onSwipe={grade} resetKey={`${current.id}-${stats.done}-${revealed}`}>
           <Flashcard card={current} side={revealed ? 'back' : 'front'} phaseLabel={current.state !== 'review' ? t('state_' + current.state) : null} />
         </SwipeCard>
       </div>
@@ -590,6 +598,7 @@ export function DrillSession() {
   const [limit, setLimit] = useState(20)
   const [phase, setPhase] = useState('setup')
   const [queue, setQueue] = useState([])
+  useEffect(() => { prefetchHighlights('card', queue.map((c) => c.id)) }, [queue])
   const [revealed, setRevealed] = useState(false)
   const [score, setScore] = useState({ right: 0, wrong: [] })
   const [total, setTotal] = useState(0)
@@ -702,7 +711,9 @@ export function DrillSession() {
 
   return (
     <div className="study">
-      <StudyTop onExit={exit} done={total - queue.length} total={total} label={`${score.right}✓ ${score.wrong.length}✗`} />
+      <StudyTop onExit={exit} done={total - queue.length} total={total} label={`${score.right}✓ ${score.wrong.length}✗`}>
+        <HighlighterButton />
+      </StudyTop>
       <div className="stage">
         <Flashcard card={current} side={revealed ? 'back' : 'front'} phaseLabel={t('drill')} />
       </div>

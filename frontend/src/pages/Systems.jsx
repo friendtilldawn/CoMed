@@ -5,6 +5,7 @@ import Icon from '../components/Icon'
 import { Bar, Empty, Field, Modal } from '../components/ui'
 import { useT, useToast } from '../context'
 import { systemName } from '../util'
+import { Avatar } from '../components/Social'
 
 export function SystemForm({ open, onClose, system, onSaved, courseId }) {
   const { t, errorText } = useT()
@@ -54,7 +55,19 @@ export function SystemForm({ open, onClose, system, onSaved, courseId }) {
   )
 }
 
-export default function SystemList({ course, systems, onChanged }) {
+function TopicFaces({ people }) {
+  const { t } = useT()
+  if (!people?.length) return null
+  const shown = people.slice(0, 3)
+  return (
+    <span className="topic-faces" title={t('studying_here', { names: people.slice(0, 5).map((p) => p.display_name).join(', ') })}>
+      {shown.map((p) => <Avatar key={p.id} user={p} size={22} />)}
+      {people.length > 3 && <span className="topic-faces-more">+{people.length - 3}</span>}
+    </span>
+  )
+}
+
+export default function SystemList({ course, systems, onChanged, where }) {
   const { t, lang } = useT()
   const [adding, setAdding] = useState(false)
   const [editMode, setEditMode] = useState(false)
@@ -104,6 +117,7 @@ export default function SystemList({ course, systems, onChanged }) {
                     <div className="system-title">
                       <h3>{systemName(s, lang)}</h3>
                       {st.due > 0 && <span className="pill pill-amber">{st.due} {t('due_short')}</span>}
+                      {!editMode && <TopicFaces people={where?.[String(s.id)]} />}
                     </div>
                     <span className="muted small">
                       {s.topic_count} {t('topics')} · {st.total} {t('cards')}

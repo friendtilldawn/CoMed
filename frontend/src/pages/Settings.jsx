@@ -11,6 +11,7 @@ import { Avatar, BANNERS, bannerBg, resizeImage, StatusDot, useSocialCounts } fr
 import { Kome } from '../components/Celebrate'
 import { currentSubscription, disablePush, enablePush, pushBlocker } from '../components/push'
 import { resetSwipeTutorial } from '../components/Swipe'
+import { StagePicker } from '../components/Stage'
 
 function Section({ id, title, children }) {
   return (
@@ -75,6 +76,7 @@ export default function Settings() {
         <Field label={t('display_name')}>
           <input defaultValue={user.display_name} onBlur={(e) => e.target.value !== user.display_name && updateMe({ display_name: e.target.value })} />
         </Field>
+        <StagePicker value={user.stage} onChange={(s) => updateMe({ stage: s }).then(() => toast(t('saved'))).catch((err) => toast(errorText(err), 'error'))} />
         <Field label={t('email')} hint={t('email_hint')}>
           <input type="email" key={user.email} defaultValue={user.email} autoCapitalize="none" spellCheck={false}
             onBlur={(e) => e.target.value.trim().toLowerCase() !== user.email && e.target.value.trim() &&

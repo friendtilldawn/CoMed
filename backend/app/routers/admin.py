@@ -56,7 +56,10 @@ def all_courses(admin=Depends(require_admin), con=Depends(get_db, scope="functio
              (SELECT COUNT(*) FROM systems s WHERE s.course_id=c.id) AS systems_count,
              (SELECT COUNT(*) FROM cards k JOIN topics t ON t.id=k.topic_id JOIN systems s ON s.id=t.system_id
                 WHERE s.course_id=c.id) AS cards_count,
-             (SELECT COUNT(*) FROM course_members m WHERE m.course_id=c.id) AS members_count
+             (SELECT COUNT(*) FROM course_members m WHERE m.course_id=c.id) AS members_count,
+             (SELECT COUNT(*) FROM course_join_codes j WHERE j.course_id=c.id AND j.revoked=0
+                AND (j.max_uses IS NULL OR j.uses < j.max_uses)
+                AND (j.expires_at IS NULL OR j.expires_at > CAST(strftime('%s','now') AS INTEGER))) AS join_codes_active
            FROM courses c LEFT JOIN users u ON u.id=c.owner_id
            ORDER BY CASE c.visibility WHEN 'featured' THEN 0 WHEN 'public' THEN 1 ELSE 2 END, c.position, c.id"""))
 
@@ -247,3 +250,79 @@ def revoke_invite(invite_id: int, admin=Depends(require_admin), con=Depends(get_
     else:
         con.execute("UPDATE signup_invites SET revoked=1 WHERE id=?", (invite_id,))
     return {"ok": True}
+
+
+# ------------------------------------------------------------------ role tags (Preklinik, Dokter Muda, Dokter, …)
+class StageTagIn(BaseModel):
+    name_en: str | None = None
+    name_id: str | None = None
+    color: str | None = None
+
+
+def _tag_names(data: StageTagIn, row=None):
+    en = (data.name_en if data.name_en is not None else (row["name_en"] if row else "")).strip()[:30]
+    idn = (data.name_id if data.name_id is not None else (row["name_id"] if row else "")).strip()[:30]
+    if not en and not idn:
+        raise HTTPException(400, "name_required")
+    return en or idn, idn or en  # one language is enough; it fills the other
+
+
+def _tags_out(con):
+    from ..common import stage_tags
+    tags = stage_tags(con)
+    counts = dict(con.execute("SELECT stage, COUNT(*) FROM users WHERE stage IS NOT NULL GROUP BY stage").fetchall())
+    for t in tags:
+        t["users"] = counts.get(t["key"], 0)
+    return tags
+
+
+@router.get("/admin/stage-tags")
+def list_stage_tags(admin=Depends(require_admin), con=Depends(get_db, scope="function")):
+    return _tags_out(con)
+
+
+@router.post("/admin/stage-tags")
+def add_stage_tag(data: StageTagIn, admin=Depends(require_admin), con=Depends(get_db, scope="function")):
+    import secrets
+    from ..common import STAGE_COLORS
+    en, idn = _tag_names(data)
+    if con.execute("SELECT COUNT(*) FROM stage_tags").fetchone()[0] >= 20:
+        raise HTTPException(400, "too_many_tags")
+    color = data.color if data.color in STAGE_COLORS else "gray"
+    pos = con.execute("SELECT COALESCE(MAX(position), -1) + 1 FROM stage_tags").fetchone()[0]
+    con.execute("INSERT INTO stage_tags(key, name_en, name_id, color, position) VALUES (?,?,?,?,?)",
+                (f"tag_{secrets.token_hex(4)}", en, idn, color, pos))
+    return _tags_out(con)
+
+
+@router.patch("/admin/stage-tags/{key}")
+def edit_stage_tag(key: str, data: StageTagIn, admin=Depends(require_admin), con=Depends(get_db, scope="function")):
+    from ..common import STAGE_COLORS
+    row = con.execute("SELECT * FROM stage_tags WHERE key=?", (key,)).fetchone()
+    if not row:
+        raise HTTPException(404, "not_found")
+    en, idn = _tag_names(data, row)
+    color = data.color if data.color in STAGE_COLORS else row["color"]
+    con.execute("UPDATE stage_tags SET name_en=?, name_id=?, color=? WHERE key=?", (en, idn, color, key))
+    return _tags_out(con)
+
+
+@router.delete("/admin/stage-tags/{key}")
+def delete_stage_tag(key: str, admin=Depends(require_admin), con=Depends(get_db, scope="function")):
+    if not con.execute("DELETE FROM stage_tags WHERE key=?", (key,)).rowcount:
+        raise HTTPException(404, "not_found")
+    con.execute("UPDATE users SET stage=NULL WHERE stage=?", (key,))
+    return _tags_out(con)
+
+
+class TagOrderIn(BaseModel):
+    keys: list[str]
+
+
+@router.put("/admin/stage-tags/order")
+def order_stage_tags(data: TagOrderIn, admin=Depends(require_admin), con=Depends(get_db, scope="function")):
+    existing = [r[0] for r in con.execute("SELECT key FROM stage_tags ORDER BY position, id")]
+    ordered = [k for k in data.keys if k in existing] + [k for k in existing if k not in data.keys]
+    for pos, k in enumerate(ordered):
+        con.execute("UPDATE stage_tags SET position=? WHERE key=?", (pos, k))
+    return _tags_out(con)

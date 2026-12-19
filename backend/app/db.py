@@ -12,7 +12,7 @@ MEDIA_DIR = os.path.join(DATA_DIR, "media")
 FILES_DIR = os.path.join(DATA_DIR, "files")
 TMP_DIR = os.path.join(DATA_DIR, "tmp")
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
@@ -152,6 +152,48 @@ CREATE TABLE IF NOT EXISTS card_progress (
 );
 CREATE INDEX IF NOT EXISTS idx_progress_due ON card_progress(user_id, state, due);
 
+-- Quiz: each course has its own roadmap of quiz topics ("Stroke", "Epilepsi"...), each holding
+-- clinical questions: case vignettes with options A–E ("mcq") or fill-in-the-blank ("blank").
+CREATE TABLE IF NOT EXISTS quiz_sets (
+  id INTEGER PRIMARY KEY,
+  course_id INTEGER NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  icon TEXT NOT NULL DEFAULT '',
+  skdi TEXT,
+  description TEXT NOT NULL DEFAULT '',
+  system_id INTEGER REFERENCES systems(id) ON DELETE SET NULL,
+  position INTEGER NOT NULL DEFAULT 0,
+  ext_id TEXT,
+  created_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_quiz_sets_course ON quiz_sets(course_id, position);
+CREATE TABLE IF NOT EXISTS questions (
+  id INTEGER PRIMARY KEY,
+  set_id INTEGER NOT NULL REFERENCES quiz_sets(id) ON DELETE CASCADE,
+  type TEXT NOT NULL DEFAULT 'mcq',
+  format TEXT NOT NULL DEFAULT 'md',
+  stem TEXT NOT NULL DEFAULT '',
+  options TEXT NOT NULL DEFAULT '[]',
+  answer TEXT NOT NULL DEFAULT '',
+  explanation TEXT NOT NULL DEFAULT '',
+  card_ids TEXT NOT NULL DEFAULT '[]',
+  note_ids TEXT NOT NULL DEFAULT '[]',
+  position INTEGER NOT NULL DEFAULT 0,
+  ext_id TEXT,
+  created_at INTEGER,
+  updated_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_questions_set ON questions(set_id, position);
+CREATE TABLE IF NOT EXISTS question_attempts (
+  id INTEGER PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  question_id INTEGER NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
+  correct INTEGER NOT NULL,
+  given TEXT NOT NULL DEFAULT '',
+  answered_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_attempts_user ON question_attempts(user_id, question_id, answered_at);
+
 -- Problems with a card: "report" (anyone, goes to the people who can edit it) or "edit" (an editor's own to-do).
 CREATE TABLE IF NOT EXISTS card_reports (
   id INTEGER PRIMARY KEY,
@@ -263,6 +305,80 @@ CREATE TABLE IF NOT EXISTS invite_redemptions (
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   redeemed_at INTEGER,
   PRIMARY KEY (invite_id, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS course_join_codes (
+  id INTEGER PRIMARY KEY,
+  course_id INTEGER NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
+  code TEXT UNIQUE NOT NULL,
+  note TEXT NOT NULL DEFAULT '',
+  created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at INTEGER,
+  expires_at INTEGER,
+  max_uses INTEGER,              -- NULL = no limit
+  uses INTEGER NOT NULL DEFAULT 0,
+  revoked INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_join_codes_course ON course_join_codes(course_id, id);
+
+CREATE TABLE IF NOT EXISTS course_code_redemptions (
+  code_id INTEGER NOT NULL REFERENCES course_join_codes(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  redeemed_at INTEGER,
+  PRIMARY KEY (code_id, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS quiz_runs (
+  id INTEGER PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  set_id INTEGER NOT NULL REFERENCES quiz_sets(id) ON DELETE CASCADE,
+  question_ids TEXT NOT NULL DEFAULT '[]',   -- the fixed set of questions for this run, in order
+  started_at INTEGER,
+  finished_at INTEGER,
+  total INTEGER,
+  correct INTEGER,
+  stars INTEGER                              -- 0-3; the best finished run per topic is the score
+);
+CREATE INDEX IF NOT EXISTS idx_quiz_runs_user ON quiz_runs(user_id, set_id);
+
+CREATE TABLE IF NOT EXISTS course_grants (
+  id INTEGER PRIMARY KEY,
+  course_id INTEGER NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
+  perm TEXT NOT NULL,            -- cards | quiz | notes | guidelines | videos | members | copy
+  subject_type TEXT NOT NULL,    -- user | group | stage
+  subject TEXT NOT NULL,         -- user id | editor/members | stage key
+  created_at INTEGER,
+  UNIQUE(course_id, perm, subject_type, subject)
+);
+CREATE INDEX IF NOT EXISTS idx_grants_course ON course_grants(course_id);
+
+CREATE TABLE IF NOT EXISTS highlights (
+  id INTEGER PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL,            -- card | question
+  item_id INTEGER NOT NULL,
+  scope TEXT NOT NULL DEFAULT '', -- which part: card | stem | opt-A.. | explain
+  quote TEXT NOT NULL,
+  prefix TEXT NOT NULL DEFAULT '',
+  suffix TEXT NOT NULL DEFAULT '',
+  color TEXT NOT NULL DEFAULT 'yellow',
+  created_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_highlights_item ON highlights(user_id, kind, item_id);
+CREATE TRIGGER IF NOT EXISTS trg_cards_hl_cleanup AFTER DELETE ON cards BEGIN
+  DELETE FROM highlights WHERE kind='card' AND item_id=OLD.id;
+END;
+CREATE TRIGGER IF NOT EXISTS trg_questions_hl_cleanup AFTER DELETE ON questions BEGIN
+  DELETE FROM highlights WHERE kind='question' AND item_id=OLD.id;
+END;
+
+CREATE TABLE IF NOT EXISTS stage_tags (
+  id INTEGER PRIMARY KEY,
+  key TEXT UNIQUE NOT NULL,      -- stored on users.stage
+  name_en TEXT NOT NULL,
+  name_id TEXT NOT NULL,
+  color TEXT NOT NULL DEFAULT 'gray',
+  position INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS friendships (
@@ -434,10 +550,37 @@ def init_db():
             ("card_progress", "skip_until", "INTEGER"),  # "skip for today": hidden from Learn until this time
             ("topics", "skdi", "TEXT"),  # SKDI competence level: 4A, 4B, 3A, 3B, 2, 1
             ("courses", "join_policy", "TEXT NOT NULL DEFAULT 'open'"),  # open | code | closed
-            ("courses", "join_code", "TEXT"),
+            ("courses", "join_code", "TEXT"),  # old single shared code; moved into course_join_codes
+            ("users", "stage", "TEXT"),  # key of a stage_tags row (shown as a tag)
+            ("notes", "file_name", "TEXT"),  # a PDF attached to the note (stored in files/)
+            ("notes", "file_orig", "TEXT"),
+            ("notes", "private_to", "INTEGER"),  # set = a personal item only this user sees
+            ("question_attempts", "run_id", "INTEGER"),  # answered as part of a starred quiz run
+            ("resources", "private_to", "INTEGER"),
+            ("videos", "private_to", "INTEGER"),
         ):
             if col not in _columns(con, table):
                 con.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
+        if get_meta(con, "grants_seeded") is None:
+            # Editors used to edit every featured course. Keep that as an explicit, removable grant.
+            for (cid,) in con.execute("SELECT id FROM courses WHERE visibility='featured'").fetchall():
+                for perm in ("cards", "quiz", "notes", "guidelines", "videos"):
+                    con.execute("INSERT OR IGNORE INTO course_grants(course_id, perm, subject_type, subject, created_at) "
+                                "VALUES (?,?,'group','editor',?)", (cid, perm, int(time.time())))
+            set_meta(con, "grants_seeded", "1")
+        if get_meta(con, "stage_tags_seeded") is None:  # only once, so deleting them all sticks
+            for pos, (k, en, idn, col) in enumerate((("preclinical", "Preclinical", "Preklinik", "blue"),
+                                                     ("clinical", "Clinical", "Dokter Muda", "rose"),
+                                                     ("doctor", "Doctor", "Dokter", "green"))):
+                con.execute("INSERT OR IGNORE INTO stage_tags(key, name_en, name_id, color, position) VALUES (?,?,?,?,?)",
+                            (k, en, idn, col, pos))
+            set_meta(con, "stage_tags_seeded", "1")
+        # Each course's old shared join code becomes an unlimited code in the codes list.
+        for c in con.execute("SELECT id, join_code, owner_id FROM courses WHERE join_code IS NOT NULL AND join_code != ''").fetchall():
+            if not con.execute("SELECT 1 FROM course_join_codes WHERE code=?", (c["join_code"].upper(),)).fetchone():
+                con.execute("INSERT INTO course_join_codes(course_id, code, note, created_by, created_at) VALUES (?,?,?,?,?)",
+                            (c["id"], c["join_code"].upper(), "", c["owner_id"], int(time.time())))
+            con.execute("UPDATE courses SET join_code=NULL WHERE id=?", (c["id"],))
         if "deleted" not in _columns(con, "messages"):
             con.execute("ALTER TABLE messages ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0")
         if "course_id" not in _columns(con, "rotations"):
@@ -484,6 +627,9 @@ def init_db():
         if version < 6:
             from .migrate_v5 import migrate_v6
             migrate_v6(con)
+        if version < 7:
+            from .quiz_seed import migrate_v7
+            migrate_v7(con)
         set_meta(con, "schema_version", SCHEMA_VERSION)
         con.commit()
     finally:

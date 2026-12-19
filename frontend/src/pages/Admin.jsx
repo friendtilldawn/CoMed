@@ -6,6 +6,9 @@ import { ConfirmButton, Empty, ErrorBox, Field, Modal, Spinner, Tabs } from '../
 import { useAuth, useLoad, useT, useToast } from '../context'
 import { DEFAULTS, TOKENS, themeVars } from '../theme'
 import { VisibilityBadge } from './Courses'
+import { JoinCodesModal } from '../components/JoinCodes'
+import { MembersModal } from '../components/Members'
+import { STAGE_COLORS, StageTag, useStageTags } from '../components/Stage'
 
 function bytes(n) {
   if (n < 1024) return `${n} B`
@@ -96,6 +99,7 @@ function UsersAdmin() {
   const { user } = useAuth()
   const toast = useToast()
   const users = useLoad(() => api.get('/api/users'), [])
+  const stageTags = useStageTags()
   const [open, setOpen] = useState(false)
   const [pw, setPw] = useState(null)
   const [em, setEm] = useState(null)
@@ -132,7 +136,7 @@ function UsersAdmin() {
       <div className="table-card">
         <table className="data-table">
           <thead>
-            <tr><th>{t('display_name')}</th><th>{t('role')}</th><th>{t('adm_last_active')}</th><th>{t('reviewed')}</th><th>{t('adm_courses')}</th><th /></tr>
+            <tr><th>{t('display_name')}</th><th>{t('access')}</th><th>{t('stage_label')}</th><th>{t('adm_last_active')}</th><th>{t('reviewed')}</th><th>{t('adm_courses')}</th><th /></tr>
           </thead>
           <tbody>
             {users.data.map((u) => (
@@ -148,6 +152,12 @@ function UsersAdmin() {
                     <option value="user">{t('role_user')}</option>
                     <option value="editor">{t('role_editor')}</option>
                     <option value="admin">{t('role_admin')}</option>
+                  </select>
+                </td>
+                <td>
+                  <select value={u.stage || ''} onChange={(e) => patch(u.id, { stage: e.target.value }, t('saved'))} aria-label={t('stage_label')}>
+                    <option value="">—</option>
+                    {stageTags.tags.map((s) => <option key={s.key} value={s.key}>{stageTags.name(s)}</option>)}
                   </select>
                 </td>
                 <td className="small">{when(u.last_active, lang)}</td>
@@ -202,6 +212,8 @@ function CoursesAdmin() {
   const toast = useToast()
   const courses = useLoad(() => api.get('/api/admin/courses'), [])
   const [filter, setFilter] = useState('')
+  const [codesFor, setCodesFor] = useState(null)
+  const [membersFor, setMembersFor] = useState(null)
   const patch = async (id, body) => {
     try {
       await api.patch(`/api/courses/${id}`, body)
@@ -268,18 +280,26 @@ function CoursesAdmin() {
                   <label className="check small"><input type="checkbox" checked={!!c.auto_enroll} onChange={(e) => patch(c.id, { auto_enroll: e.target.checked })} /> {t('auto_enroll_short')}</label>
                 )}
                 {c.visibility !== 'private' && (
-                  <select value={c.join_policy || 'open'} onChange={(e) => patch(c.id, { join_policy: e.target.value })} aria-label={t('who_can_join')} title={c.join_policy === 'code' && c.join_code ? `${t('join_code_label')}: ${c.join_code}` : t('who_can_join')}>
+                  <select value={c.join_policy || 'open'} onChange={(e) => patch(c.id, { join_policy: e.target.value })} aria-label={t('who_can_join')} title={t('who_can_join')}>
                     <option value="open">{t('join_open')}</option>
-                    <option value="code">{t('join_code_short')}{c.join_policy === 'code' && c.join_code ? ` · ${c.join_code}` : ''}</option>
+                    <option value="code">{t('join_code_short')}</option>
                     <option value="closed">{t('join_closed')}</option>
                   </select>
                 )}
+                {c.visibility !== 'private' && c.join_policy === 'code' && (
+                  <button className={`btn btn-small btn-ghost jc-open ${c.join_codes_active ? '' : 'warn'}`} onClick={() => setCodesFor(c)} title={t('jc_title')}>
+                    <Icon name="ticket" size={16} /> {t('jc_codes_n', { n: c.join_codes_active || 0 })}
+                  </button>
+                )}
+                <button className="btn btn-small btn-ghost" onClick={() => setMembersFor(c)} title={t('members_title')}><Icon name="users" size={16} /> {c.members_count}</button>
                 <ConfirmButton className="icon-btn btn-danger" onConfirm={async () => { await api.del(`/api/courses/${c.id}`); courses.reload() }}><Icon name="trash" size={18} /></ConfirmButton>
               </div>
             </li>
           ))}
         </ul>
       )}
+      <MembersModal course={membersFor} onClose={() => setMembersFor(null)} onChanged={courses.reload} />
+      <JoinCodesModal course={codesFor && { ...codesFor, join_policy: 'code' }} onClose={() => setCodesFor(null)} onChanged={courses.reload} />
     </div>
   )
 }
@@ -460,7 +480,95 @@ function SiteAdmin() {
         </select>
       </Field>
       <StudyRules />
+      <RoleTags />
     </div>
+  )
+}
+
+// Role tags people show next to their name (Preklinik, Dokter Muda, Dokter, …).
+function RoleTags() {
+  const { t, errorText } = useT()
+  const { site, setSite } = useAuth()
+  const toast = useToast()
+  const list = useLoad(() => api.get('/api/admin/stage-tags'), [])
+  const [draft, setDraft] = useState({ name_en: '', name_id: '', color: 'teal' })
+  const done = (tags, msg = t('saved')) => {
+    list.setData(tags)
+    setSite({ ...site, stage_tags: tags.map(({ key, name_en, name_id, color }) => ({ key, name_en, name_id, color })) })
+    toast(msg)
+  }
+  const call = async (fn, msg) => {
+    try {
+      done(await fn(), msg)
+      return true
+    } catch (e) {
+      toast(errorText(e), 'error')
+      return false
+    }
+  }
+  const tags = list.data || []
+  const move = (i, d) => {
+    const keys = tags.map((x) => x.key)
+    ;[keys[i], keys[i + d]] = [keys[i + d], keys[i]]
+    call(() => api.put('/api/admin/stage-tags/order', { keys }))
+  }
+  const add = async (e) => {
+    e.preventDefault()
+    if (await call(() => api.post('/api/admin/stage-tags', draft), t('tag_added'))) setDraft({ name_en: '', name_id: '', color: draft.color })
+  }
+  return (
+    <section className="role-tags">
+      <h2 className="section-title">{t('role_tags')}</h2>
+      <p className="small muted">{t('role_tags_hint')}</p>
+      {list.loading && !list.data ? <Spinner /> : (
+        <ul className="role-tag-list">
+          {tags.map((x, i) => (
+            <li key={x.key}>
+              <span className="order-btns">
+                <button className="icon-btn" disabled={i === 0} onClick={() => move(i, -1)} aria-label={t('move_up')} title={t('move_up')}><Icon name="up" size={16} /></button>
+                <button className="icon-btn" disabled={i === tags.length - 1} onClick={() => move(i, 1)} aria-label={t('move_down')} title={t('move_down')}><Icon name="down" size={16} /></button>
+              </span>
+              <div className="role-tag-fields">
+                <label><span className="small muted">Indonesia</span>
+                  <input key={`${x.key}-id-${x.name_id}`} defaultValue={x.name_id} maxLength={30}
+                    onBlur={(e) => e.target.value.trim() !== x.name_id && call(() => api.patch(`/api/admin/stage-tags/${x.key}`, { name_id: e.target.value }))} /></label>
+                <label><span className="small muted">English</span>
+                  <input key={`${x.key}-en-${x.name_en}`} defaultValue={x.name_en} maxLength={30}
+                    onBlur={(e) => e.target.value.trim() !== x.name_en && call(() => api.patch(`/api/admin/stage-tags/${x.key}`, { name_en: e.target.value }))} /></label>
+              </div>
+              <ColorDots value={x.color} onChange={(color) => call(() => api.patch(`/api/admin/stage-tags/${x.key}`, { color }))} />
+              <span className="role-tag-preview"><StageTag stage={x.key} /><span className="small muted">{t('tag_people', { n: x.users })}</span></span>
+              <ConfirmButton className="icon-btn btn-danger" confirmText={x.users ? t('tag_delete_confirm', { n: x.users }) : t('confirm_delete')}
+                onConfirm={() => call(() => api.del(`/api/admin/stage-tags/${x.key}`), t('deleted'))}>
+                <Icon name="trash" size={18} />
+              </ConfirmButton>
+            </li>
+          ))}
+        </ul>
+      )}
+      <form className="role-tag-add" onSubmit={add}>
+        <div className="role-tag-fields">
+          <label><span className="small muted">Indonesia</span>
+            <input value={draft.name_id} maxLength={30} onChange={(e) => setDraft({ ...draft, name_id: e.target.value })} placeholder={t('tag_ph_id')} /></label>
+          <label><span className="small muted">English</span>
+            <input value={draft.name_en} maxLength={30} onChange={(e) => setDraft({ ...draft, name_en: e.target.value })} placeholder={t('tag_ph_en')} /></label>
+        </div>
+        <ColorDots value={draft.color} onChange={(color) => setDraft({ ...draft, color })} />
+        <button className="btn btn-primary" disabled={!draft.name_en.trim() && !draft.name_id.trim()}><Icon name="plus" size={18} /> {t('add_tag')}</button>
+      </form>
+    </section>
+  )
+}
+
+function ColorDots({ value, onChange }) {
+  const { t } = useT()
+  return (
+    <span className="color-dots" role="radiogroup" aria-label={t('tag_color')}>
+      {STAGE_COLORS.map((c) => (
+        <button key={c} type="button" role="radio" aria-checked={value === c} aria-label={c} title={c}
+          className={`color-dot stage-c-${c} ${value === c ? 'on' : ''}`} onClick={() => value !== c && onChange(c)} />
+      ))}
+    </span>
   )
 }
 

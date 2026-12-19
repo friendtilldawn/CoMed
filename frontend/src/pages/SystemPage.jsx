@@ -1,4 +1,5 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
+import { MineBox, mine as mineOf, shared as sharedOf } from '../components/Mine'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api } from '../api'
 import Icon from '../components/Icon'
@@ -9,7 +10,7 @@ import { BackLink, ConfirmButton, Empty, ErrorBox, Field, Modal, Spinner, Tabs }
 import { useAuth, useLoad, useT, useToast } from '../context'
 import { pct, systemName } from '../util'
 import { SystemForm } from './Systems'
-import { SKDI_LEVELS, SkdiChip, skdiRank } from '../components/Skdi'
+import { SKDI_LEVELS, SkdiChip } from '../components/Skdi'
 
 export default function SystemPage() {
   const { id } = useParams()
@@ -83,9 +84,9 @@ export default function SystemPage() {
               <button className="btn btn-primary" onClick={() => setSp({ tab: 'manage' })}>{t('add_topic')}</button>
             )}>{t('no_topics_hint')}</Empty>
           ))}
-        {tab === 'notes' && <NotesPanel notes={s.notes} scope={{ system_id: s.id }} canEdit={s.can_edit} />}
-        {tab === 'guidelines' && <ResourceList items={s.resources} scope={{ system_id: s.id }} canEdit={s.can_edit} onChanged={reload} />}
-        {tab === 'videos' && <VideoList items={s.videos} scope={{ system_id: s.id }} canEdit={s.can_edit} onChanged={reload} />}
+        {tab === 'notes' && <><NotesPanel notes={sharedOf(s.notes)} scope={{ system_id: s.id }} canEdit={!!s.perms?.notes} /><MineBox kind="notes" items={mineOf(s.notes)} scope={{ system_id: s.id }} /></>}
+        {tab === 'guidelines' && <><ResourceList items={sharedOf(s.resources)} scope={{ system_id: s.id }} canEdit={!!s.perms?.guidelines} onChanged={reload} /><MineBox kind="guidelines" items={mineOf(s.resources)} scope={{ system_id: s.id }} onChanged={reload} /></>}
+        {tab === 'videos' && <><VideoList items={sharedOf(s.videos)} scope={{ system_id: s.id }} canEdit={!!s.perms?.videos} onChanged={reload} /><MineBox kind="videos" items={mineOf(s.videos)} scope={{ system_id: s.id }} onChanged={reload} /></>}
         {tab === 'manage' && <ManageTopics system={s} onChanged={reload} />}
       </div>
       <SystemForm open={editing} onClose={() => setEditing(false)} system={s} onSaved={reload} courseId={s.course_id} />
@@ -153,13 +154,20 @@ export function TopicForm({ open, onClose, systemId, topic, onSaved, units = [] 
 
 function ManageTopics({ system, onChanged }) {
   const { t, errorText } = useT()
-  const { user } = useAuth()
-  const skdiOrder = user.settings.skdi_first !== false
-  // With the SKDI rule on, arrows only swap topics of the same level in the same section.
-  const canSwap = (a, b) => !!a && !!b && (!skdiOrder || ((a.unit || '') === (b.unit || '') && skdiRank(a.skdi) === skdiRank(b.skdi)))
+  const canSwap = (a, b) => !!a && !!b
+  const sortSkdi = async () => {
+    try {
+      await api.post(`/api/systems/${system.id}/sort-skdi`)
+      toast(t('sorted_by_skdi'))
+      onChanged()
+    } catch (e) {
+      toast(errorText(e), 'error')
+    }
+  }
   const toast = useToast()
   const nav = useNavigate()
   const [list, setList] = useState(system.topics)
+  useEffect(() => setList(system.topics), [system.topics])
   const [form, setForm] = useState(null)
   const units = [...new Set(system.topics.map((x) => x.unit).filter(Boolean))]
 
@@ -196,7 +204,10 @@ function ManageTopics({ system, onChanged }) {
           <Icon name="upload" size={18} /> {t('import_apkg')}
         </Link>
       </div>
-      {skdiOrder && <p className="small muted">{t('skdi_order_note')}</p>}
+      <div className="row-actions" style={{ justifyContent: 'space-between' }}>
+        <p className="small muted" style={{ margin: 0 }}>{t('skdi_order_note')}</p>
+        <button className="btn btn-small btn-ghost" onClick={sortSkdi}>{t('sort_by_skdi')}</button>
+      </div>
       <ul className="manage-list">
         {list.map((topic, i) => (
           <li key={topic.id}>

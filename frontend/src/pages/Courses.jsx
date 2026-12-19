@@ -11,6 +11,12 @@ import NotesPanel from '../components/NotesPanel'
 import { formatSeconds } from '../components/studyClock'
 import { ResourceList, VideoList } from '../components/Resources'
 import SystemList from './Systems'
+import { QuizTab } from './Quiz'
+import { JoinByCode, JoinCodes } from '../components/JoinCodes'
+import { StageTag } from '../components/Stage'
+import { CourseMembers } from '../components/Members'
+import { PermissionsPanel } from '../components/Permissions'
+import { MineBox, mine as mineOf, shared as sharedOf } from '../components/Mine'
 
 // ------------------------------------------------------------------ shared bits
 export function VisibilityBadge({ v }) {
@@ -116,6 +122,9 @@ export function LearnRedirect() {
 // ------------------------------------------------------------------ Discover
 export function Discover() {
   const { t } = useT()
+  const nav = useNavigate()
+  const [sp, setSp] = useSearchParams()
+  const [codeOpen, setCodeOpen] = useState(!!sp.get('code'))
   const [q, setQ] = useState('')
   const [term, setTerm] = useState('')
   const [creating, setCreating] = useState(false)
@@ -135,9 +144,12 @@ export function Discover() {
         <h1>{t('discover_title')}</h1>
         <div className="head-actions">
           <button className="btn btn-primary" onClick={() => setCreating(true)}><Icon name="plus" size={18} /> {t('create_course')}</button>
+          <button className="btn btn-ghost" onClick={() => setCodeOpen(true)}><Icon name="ticket" size={18} /> {t('have_code')}</button>
           <Link className="btn btn-ghost" to="/import"><Icon name="upload" size={18} /> {t('import_apkg')}</Link>
         </div>
       </header>
+      <JoinByCode open={codeOpen} initial={sp.get('code') || ''} onClose={() => { setCodeOpen(false); if (sp.get('code')) setSp({}, { replace: true }) }}
+        onJoined={(c) => nav(`/courses/${c.id}`)} />
       <p className="muted page-sub">{t('discover_sub')}</p>
 
       <Packages />
@@ -232,6 +244,9 @@ export function CoursePage() {
   const [sp, setSp] = useSearchParams()
   const tab = sp.get('tab') || 'systems'
   const { data: c, error, loading, reload } = useLoad(() => api.get(`/api/courses/${id}`), [id])
+  const glanceOn = !!(site?.leaderboards && c && !c.locked && c.joined && (c.visibility !== 'private' || c.members_count > 1))
+  const glance = useLoad(() => (glanceOn ? api.get(`/api/courses/${id}/board-glance`) : Promise.resolve(null)), [id, glanceOn])
+  const g = glance.data?.enabled ? glance.data : null
 
   useEffect(() => {
     // Opening a joined course makes it the active one.
@@ -251,12 +266,14 @@ export function CoursePage() {
   const m = c.materials || {}
   const tabs = c.locked ? [] : [
     { id: 'systems', label: t('tab_systems'), icon: 'grid', count: c.systems.length },
+    { id: 'quiz', label: t('tab_quiz'), icon: 'bolt' },
     { id: 'notes', label: t('tab_notes'), icon: 'book', count: m.notes || undefined },
     { id: 'guidelines', label: t('tab_guidelines'), icon: 'file', count: m.guidelines || undefined },
     { id: 'videos', label: t('tab_videos'), icon: 'play', count: m.videos || undefined },
   ]
   if (showBoard) tabs.push({ id: 'leaderboard', label: t('tab_leaderboard'), icon: 'trophy' })
-  tabs.push({ id: 'about', label: c.can_edit || c.is_owner ? t('tab_course_settings') : t('tab_about'), icon: c.can_edit ? 'sliders' : 'book' })
+  const runsCourse = c.can_manage_perms || Object.values(c.perms || {}).some(Boolean)
+  tabs.push({ id: 'about', label: runsCourse ? t('tab_course_settings') : t('tab_about'), icon: runsCourse ? 'sliders' : 'book' })
   const shownTab = c.locked ? 'about' : tab
 
   return (
@@ -267,6 +284,11 @@ export function CoursePage() {
           <div className="course-badges">
             <VisibilityBadge v={c.visibility} />
             {c.joined && <CourseSwitcher current={c.id} />}
+            {g && showBoard && g.ranked > 1 && (
+              <button className="rank-chip" onClick={() => setSp({ tab: 'leaderboard' }, { replace: true })} title={t('tab_leaderboard')}>
+                <Icon name="trophy" size={14} /> {g.shared && g.rank ? t('rank_week', { n: g.rank }) : t('see_board')}
+              </button>
+            )}
           </div>
           <h1>{c.title}</h1>
           <p className="small muted">
@@ -307,7 +329,9 @@ export function CoursePage() {
 
       {tabs.length > 1 && <Tabs tabs={tabs} value={shownTab} onChange={(v) => setSp(v === 'systems' ? {} : { tab: v }, { replace: true })} />}
       <div className="tab-panel">
-        {shownTab === 'systems' && <SystemList course={c} systems={c.systems} onChanged={reload} />}
+        {shownTab === 'systems' && g && showBoard && g.top.length > 1 && <MiniPodium g={g} onOpen={() => setSp({ tab: 'leaderboard' }, { replace: true })} />}
+        {shownTab === 'systems' && <SystemList course={c} systems={c.systems} onChanged={reload} where={g?.where} />}
+        {shownTab === 'quiz' && <QuizTab course={c} />}
         {['notes', 'guidelines', 'videos'].includes(shownTab) && <CourseMaterials course={c} kind={shownTab} onChanged={reload} />}
         {shownTab === 'leaderboard' && showBoard && <Leaderboard course={c} onChanged={reload} />}
         {shownTab === 'about' && <CourseAbout course={c} onChanged={reload} />}
@@ -357,8 +381,10 @@ function CourseMaterials({ course, kind, onChanged }) {
   const { data, loading, error, reload } = useLoad(() => api.get(`/api/courses/${course.id}/materials`), [course.id])
   if (loading && !data) return <Spinner />
   if (error) return <ErrorBox error={error} onRetry={reload} />
-  const items = data[kind === 'guidelines' ? 'resources' : kind]
-  const canEdit = data.can_edit
+  const all = data[kind === 'guidelines' ? 'resources' : kind]
+  const items = sharedOf(all)
+  const myItems = mineOf(all)
+  const canEdit = !!data.perms?.[kind === 'guidelines' ? 'guidelines' : kind]
   const refresh = () => { reload(); onChanged?.() }
   const courseWide = items.filter((x) => !x.system_id)
   const groups = []
@@ -373,8 +399,14 @@ function CourseMaterials({ course, kind, onChanged }) {
     kind === 'notes' ? <NotesPanel notes={arr} scope={scope || {}} canEdit={!!scope && edit} compactEmpty={compact} />
       : kind === 'guidelines' ? <ResourceList items={arr} scope={scope} canEdit={edit} onChanged={refresh} showContext compactEmpty={compact} />
         : <VideoList items={arr} scope={scope} canEdit={edit} onChanged={refresh} showContext compactEmpty={compact} />
+  const myBox = <MineBox kind={kind} items={myItems} scope={{ course_id: course.id }} onChanged={refresh} showContext />
   if (!items.length && !canEdit) {
-    return <Empty icon={kind === 'videos' ? 'play' : kind === 'notes' ? 'book' : 'file'} title={t('no_course_' + kind)}>{t('course_materials_hint')}</Empty>
+    return (
+      <div className="stack course-materials">
+        <Empty icon={kind === 'videos' ? 'play' : kind === 'notes' ? 'book' : 'file'} title={t('no_course_' + kind)}>{t('course_materials_hint')}</Empty>
+        {myBox}
+      </div>
+    )
   }
   return (
     <div className="stack course-materials">
@@ -394,7 +426,30 @@ function CourseMaterials({ course, kind, onChanged }) {
         </section>
       ))}
       {canEdit && <p className="small muted">{t('course_materials_hint')}</p>}
+      {myBox}
     </div>
+  )
+}
+
+// ------------------------------------------------------------------ leaderboard at a glance
+function MiniPodium({ g, onOpen }) {
+  const { t } = useT()
+  return (
+    <button className="mini-podium" onClick={onOpen} aria-label={t('tab_leaderboard')}>
+      <span className="mini-podium-label small muted"><Icon name="trophy" size={14} /> {t('this_week')}</span>
+      <span className="mini-podium-list">
+        {g.top.map((r) => (
+          <span key={r.user_id} className={`mp-item ${r.is_me ? 'me' : ''}`}>
+            <span className="mp-medal" aria-hidden="true">{MEDALS[r.rank - 1]}</span>
+            <Avatar user={{ id: r.user_id, display_name: r.name, avatar: r.avatar }} size={24} />
+            <span className="mp-name">{r.is_me ? t('you') : r.name}</span>
+            <span className="mp-xp small muted">{r.xp} XP</span>
+          </span>
+        ))}
+      </span>
+      {g.shared && g.rank > 3 && <span className="mp-me small">{t('you_are_n', { n: g.rank })}</span>}
+      <span className="mp-more small">{t('see_board')} <Icon name="right" size={14} /></span>
+    </button>
   )
 }
 
@@ -448,7 +503,7 @@ function Leaderboard({ course, onChanged }) {
               <span className="board-rank">{r.rank ? (r.rank <= 3 ? MEDALS[r.rank - 1] : r.rank) : '–'}</span>
               <Link to={`/people/${r.user_id}`} className="board-avatar" aria-label={r.name}><Avatar user={{ id: r.user_id, display_name: r.name, avatar: r.avatar }} size={38} /></Link>
               <span className="board-name">
-                <b>{r.name}{r.is_me && ` (${t('you')})`}</b>
+                <b>{r.name}{r.is_me && ` (${t('you')})`} <StageTag stage={r.stage} /></b>
                 <span className="small muted">
                   {r.learned}/{data.total_cards} {t('cards')} · {pct(r.mature, data.total_cards)}% {t('mature').toLowerCase()}
                   {r.streak > 0 && <> · <Icon name="fire" size={12} /> {r.streak}</>}
@@ -509,7 +564,7 @@ function CourseAbout({ course, onChanged }) {
       <section className="panel">
         <div className="row-between">
           <h2 className="section-title">{t('about_course')}</h2>
-          {course.can_edit && <button className="btn btn-small btn-ghost" onClick={() => setEditing(true)}><Icon name="edit" size={16} /> {t('edit')}</button>}
+          {course.can_manage_perms && <button className="btn btn-small btn-ghost" onClick={() => setEditing(true)}><Icon name="edit" size={16} /> {t('edit')}</button>}
         </div>
         <p>{course.description || <span className="muted">{t('no_description')}</span>}</p>
         <p className="small muted">{course.systems_count} {t('systems_lc')} · {course.topics_count} {t('topics')} · {course.cards_count} {t('cards')}</p>
@@ -542,13 +597,12 @@ function CourseAbout({ course, onChanged }) {
               </label>
             ))}
           </div>
-          {course.join_policy === 'code' && course.join_code && (
-            <div className="join-code-box">
-              <span className="small muted">{t('join_code_label')}</span>
-              <code>{course.join_code}</code>
-              <button className="btn btn-ghost btn-small" onClick={() => navigator.clipboard?.writeText(course.join_code).then(() => toast(t('copied')))}><Icon name="copy" size={16} /> {t('copy_code')}</button>
-              <ConfirmButton className="btn btn-ghost btn-small" onConfirm={() => patch({ new_join_code: true }, t('join_code_changed'))} confirmText={t('confirm_new_code')}>{t('new_code')}</ConfirmButton>
-            </div>
+          {course.join_policy === 'code' && (
+            <>
+              <h3 className="jc-heading"><Icon name="ticket" size={18} /> {t('jc_title')}</h3>
+              <p className="small muted">{t('jc_hint')}</p>
+              <JoinCodes course={course} onChanged={onChanged} />
+            </>
           )}
         </section>
       )}
@@ -569,17 +623,33 @@ function CourseAbout({ course, onChanged }) {
         </section>
       )}
 
-      {!course.locked && <section className="panel">
+      {course.can_manage_perms && (
+        <section className="panel">
+          <h2 className="section-title"><Icon name="key" size={18} /> {t('permissions')}</h2>
+          <PermissionsPanel course={course} onChanged={onChanged} />
+        </section>
+      )}
+
+      {course.perms?.members && (
+        <section className="panel">
+          <h2 className="section-title"><Icon name="users" size={18} /> {t('members_title')}</h2>
+          <CourseMembers course={course} onChanged={onChanged} />
+        </section>
+      )}
+
+      {!course.locked && (course.can_copy || (course.joined && !course.is_owner) || course.is_owner || user.is_admin) && <section className="panel">
         <div className="row-actions">
-          <button className="btn btn-ghost" onClick={copy}><Icon name="copy" size={18} /> {t('copy_course')}</button>
+          {course.can_copy && <button className="btn btn-ghost" onClick={copy}><Icon name="copy" size={18} /> {t('copy_course')}</button>}
           {course.joined && !course.is_owner && <ConfirmButton className="btn btn-ghost" onConfirm={leave} confirmText={t('confirm_leave')}>{t('leave_course')}</ConfirmButton>}
         </div>
-        <p className="small muted">{t('copy_course_hint')}</p>
-        <div className="row-actions">
-          <a className="btn btn-ghost btn-small" href={`/api/courses/${course.id}/export?fmt=json`} download><Icon name="download" size={16} /> {t('export_json')}</a>
-          <a className="btn btn-ghost btn-small" href={`/api/courses/${course.id}/export?fmt=comed`} download><Icon name="download" size={16} /> {t('export_comed')}</a>
-        </div>
-        <p className="small muted">{t('export_hint')}</p>
+        {course.can_copy && <>
+          <p className="small muted">{t('copy_course_hint')}</p>
+          <div className="row-actions">
+            <a className="btn btn-ghost btn-small" href={`/api/courses/${course.id}/export?fmt=json`} download><Icon name="download" size={16} /> {t('export_json')}</a>
+            <a className="btn btn-ghost btn-small" href={`/api/courses/${course.id}/export?fmt=comed`} download><Icon name="download" size={16} /> {t('export_comed')}</a>
+          </div>
+          <p className="small muted">{t('export_hint')}</p>
+        </>}
         {(course.is_owner || user.is_admin) && (
           <div className="danger-zone">
             <p className="small muted">{t('delete_course_hint')}</p>

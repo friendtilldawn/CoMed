@@ -117,10 +117,10 @@ def skdi_from_tags(tags: str) -> str | None:
 
 
 def skdi_rank(level) -> int:
-    """Lower comes first: 4A/4B → 0, 3A/3B → 1, 2 → 2, 1 → 3, none → 4."""
+    """Lower comes first: 4A/4B → 0, 3A/3B → 1, 2 and 1 → 2, none → 3."""
     if not level:
-        return 4
-    return {"4": 0, "3": 1, "2": 2, "1": 3}.get(str(level)[0], 4)
+        return 3
+    return {"4": 0, "3": 1, "2": 2, "1": 2}.get(str(level)[0], 3)
 
 # How studying works is the same for everyone and set by admins (Admin → Site → Study rules).
 STUDY_RULE_KEYS = ("batch_size", "daily_review_limit", "desired_retention", "lock_progression",
@@ -320,6 +320,24 @@ def _get(row, key, default=None):
         return default
 
 
+# Role tags (Preklinik, Dokter Muda, Dokter, …) live in the stage_tags table; admins rename, add and remove them.
+STAGE_COLORS = ("blue", "rose", "green", "amber", "purple", "teal", "gray")
+
+
+def stage_tags(con) -> list[dict]:
+    return [dict(r) for r in con.execute("SELECT key, name_en, name_id, color FROM stage_tags ORDER BY position, id")]
+
+
+def clean_stage(con, v):
+    """'' or None clears the tag; anything else must be an existing tag's key."""
+    if not v:
+        return None
+    if not con.execute("SELECT 1 FROM stage_tags WHERE key=?", (v,)).fetchone():
+        from fastapi import HTTPException
+        raise HTTPException(400, "invalid_stage")
+    return v
+
+
 def public_user(user) -> dict:
     return {
         "id": user["id"],
@@ -329,6 +347,7 @@ def public_user(user) -> dict:
         "can_edit": bool(user["can_edit"] or user["is_admin"]),
         "viewing_as_user": bool(_get(user, "real_admin")),
         "email": _get(user, "email") or "",
+        "stage": _get(user, "stage"),
         "needs_email": not _get(user, "email"),
         "lang": user["lang"],
         "settings": user_settings(user),
@@ -409,6 +428,36 @@ def fts_query(q: str) -> str:
     if not words:
         return ""
     return " ".join(f'"{w}"*' for w in words[:8])
+
+
+def skdi_sorted(rows, unit_key="unit"):
+    """Stable SKDI order: 4 → 3A/3B → 2 → 1 → none, inside each section (unit), sections keep their order."""
+    units: dict[str, int] = {}
+    for r in rows:
+        units.setdefault((r[unit_key] if unit_key else "") or "", len(units))
+    return sorted(rows, key=lambda r: (units[(r[unit_key] if unit_key else "") or ""], skdi_rank(r["skdi"]), r["position"], r["id"]))
+
+
+def skdi_place(con, table: str, where: str, args: tuple, item_id: int, unit_key: str | None = "unit"):
+    """Move one row (topic or quiz topic) to its SKDI slot among the others, keeping everyone else's
+    order: right after the last row of the same section with the same or a higher level."""
+    rows = con.execute(f"SELECT * FROM {table} WHERE {where} ORDER BY position, id", args).fetchall()
+    me = next((r for r in rows if r["id"] == item_id), None)
+    if not me:
+        return
+    others = [r for r in rows if r["id"] != item_id]
+    unit = (me[unit_key] if unit_key else "") or ""
+    same = [i for i, r in enumerate(others) if ((r[unit_key] if unit_key else "") or "") == unit]
+    rank = skdi_rank(me["skdi"])
+    if not same:
+        at = len(others)
+    else:
+        before = [i for i in same if skdi_rank(others[i]["skdi"]) <= rank]
+        at = before[-1] + 1 if before else same[0]
+    ids = [r["id"] for r in others]
+    ids.insert(at, item_id)
+    for pos, rid in enumerate(ids):
+        con.execute(f"UPDATE {table} SET position=? WHERE id=?", (pos, rid))
 
 
 def next_position(con, table: str, where: str, args: tuple) -> int:

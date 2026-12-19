@@ -12,12 +12,12 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from ..common import (
-    parse_skdi,
+    parse_skdi, skdi_place, skdi_sorted, user_settings,
     fts_query, get_current_user, index_item, next_position, strip_markdown, unindex_item,
 )
 from ..db import FILES_DIR, MEDIA_DIR, get_db, now, row_to_dict, rows_to_list
 from ..perms import (
-    can_edit, course_of_row, course_of_system, course_of_topic, edit_system, edit_topic, joined_ids, require_edit,
+    can_edit, course_of_row, perms_dict, course_of_system, course_of_topic, edit_system, edit_topic, joined_ids, require_edit,
     require_view, view_system, view_topic,
 )
 from ..progress import ZERO, next_topic, system_path, system_stats, topic_stats
@@ -113,7 +113,8 @@ def get_system(system_id: int, user=Depends(get_current_user), con=Depends(get_d
     course = view_system(con, user, system_id)
     s = dict(_get(con, "systems", system_id))
     s["course"] = {"id": course["id"], "title": course["title"], "icon": course["icon"], "visibility": course["visibility"]}
-    s["can_edit"] = can_edit(user, course)
+    s["perms"] = perms_dict(con, user, course)
+    s["can_edit"] = s["perms"]["cards"]
     path = system_path(con, user, system_id)
     from .social import path_peers
     peers = path_peers(con, user, course["id"], [t["id"] for t in path])
@@ -121,12 +122,12 @@ def get_system(system_id: int, user=Depends(get_current_user), con=Depends(get_d
         t["peers"] = peers.get(t["id"], [])
     s["topics"] = path
     s["notes"] = rows_to_list(con.execute(
-        "SELECT id, kind, title, updated_at, LENGTH(body) AS length FROM notes WHERE system_id=? AND topic_id IS NULL "
-        "ORDER BY CASE kind WHEN 'summary' THEN 0 ELSE 1 END, id", (system_id,)))
+        "SELECT id, kind, title, updated_at, LENGTH(body) AS length, file_orig, private_to FROM notes WHERE system_id=? AND topic_id IS NULL AND (private_to IS NULL OR private_to=?) "
+        "ORDER BY CASE kind WHEN 'summary' THEN 0 ELSE 1 END, id", (system_id, user["id"])))
     s["resources"] = rows_to_list(con.execute(
-        "SELECT * FROM resources WHERE system_id=? AND topic_id IS NULL ORDER BY position, id", (system_id,)))
+        "SELECT * FROM resources WHERE system_id=? AND topic_id IS NULL AND (private_to IS NULL OR private_to=?) ORDER BY position, id", (system_id, user["id"])))
     s["videos"] = rows_to_list(con.execute(
-        "SELECT * FROM videos WHERE system_id=? AND topic_id IS NULL ORDER BY position, id", (system_id,)))
+        "SELECT * FROM videos WHERE system_id=? AND topic_id IS NULL AND (private_to IS NULL OR private_to=?) ORDER BY position, id", (system_id, user["id"])))
     agg = dict(ZERO)
     for t in path:
         for k in agg:
@@ -215,6 +216,8 @@ def create_topic(data: TopicIn, user=Depends(get_current_user), con=Depends(get_
         (data.system_id, data.name.strip(), (data.name_en or "").strip(), (data.unit or "").strip(), kind,
          data.description or "", next_position(con, "topics", "system_id=?", (data.system_id,)), now(), parse_skdi(data.skdi)),
     )
+    if parse_skdi(data.skdi) and user_settings(user).get("skdi_first", True):
+        skdi_place(con, "topics", "system_id=?", (data.system_id,), cur.lastrowid)
     _index_topic(con, cur.lastrowid)
     return {"id": cur.lastrowid}
 
@@ -229,14 +232,15 @@ def get_topic(topic_id: int, user=Depends(get_current_user), con=Depends(get_db,
     d = dict(path[idx]) if idx is not None else dict(t)
     d["system"] = system
     d["course"] = {"id": course["id"], "title": course["title"], "icon": course["icon"]}
-    d["can_edit"] = can_edit(user, course)
+    d["perms"] = perms_dict(con, user, course)
+    d["can_edit"] = d["perms"]["cards"]
     d["prev_id"] = path[idx - 1]["id"] if idx else None
     d["next_id"] = path[idx + 1]["id"] if idx is not None and idx + 1 < len(path) else None
     d["notes"] = rows_to_list(con.execute(
-        "SELECT id, kind, title, updated_at, LENGTH(body) AS length FROM notes WHERE topic_id=? "
-        "ORDER BY CASE kind WHEN 'summary' THEN 0 ELSE 1 END, id", (topic_id,)))
-    d["resources"] = rows_to_list(con.execute("SELECT * FROM resources WHERE topic_id=? ORDER BY position, id", (topic_id,)))
-    d["videos"] = rows_to_list(con.execute("SELECT * FROM videos WHERE topic_id=? ORDER BY position, id", (topic_id,)))
+        "SELECT id, kind, title, updated_at, LENGTH(body) AS length, file_orig, private_to FROM notes WHERE topic_id=? AND (private_to IS NULL OR private_to=?) "
+        "ORDER BY CASE kind WHEN 'summary' THEN 0 ELSE 1 END, id", (topic_id, user["id"])))
+    d["resources"] = rows_to_list(con.execute("SELECT * FROM resources WHERE topic_id=? AND (private_to IS NULL OR private_to=?) ORDER BY position, id", (topic_id, user["id"])))
+    d["videos"] = rows_to_list(con.execute("SELECT * FROM videos WHERE topic_id=? AND (private_to IS NULL OR private_to=?) ORDER BY position, id", (topic_id, user["id"])))
     d["categories"] = {
         r["category"]: {"total": r["total"], "new": r["new"]}
         for r in con.execute(
@@ -262,7 +266,10 @@ def update_topic(topic_id: int, data: TopicIn, user=Depends(get_current_user), c
     if data.kind in ("disease", "physiology", "skill", "general"):
         con.execute("UPDATE topics SET kind=? WHERE id=?", (data.kind, topic_id))
     if data.skdi is not None:
+        old = con.execute("SELECT skdi, system_id FROM topics WHERE id=?", (topic_id,)).fetchone()
         con.execute("UPDATE topics SET skdi=? WHERE id=?", (parse_skdi(data.skdi), topic_id))
+        if old["skdi"] != parse_skdi(data.skdi) and user_settings(user).get("skdi_first", True):
+            skdi_place(con, "topics", "system_id=?", (old["system_id"],), topic_id)
     if data.system_id and data.system_id != current["system_id"]:
         edit_system(con, user, data.system_id)
         con.execute("UPDATE topics SET system_id=?, position=? WHERE id=?",
@@ -276,6 +283,16 @@ def delete_topic(topic_id: int, user=Depends(get_current_user), con=Depends(get_
     edit_topic(con, user, topic_id)
     _purge_search_for(con, "topic", topic_id)
     con.execute("DELETE FROM topics WHERE id=?", (topic_id,))
+    return {"ok": True}
+
+
+@router.post("/api/systems/{system_id}/sort-skdi")
+def sort_topics_skdi(system_id: int, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
+    """One tap: put this roadmap in SKDI order (4 → 3 → 2 → 1 → none) inside each section."""
+    edit_system(con, user, system_id)
+    rows = skdi_sorted(con.execute("SELECT * FROM topics WHERE system_id=? ORDER BY position, id", (system_id,)).fetchall())
+    for pos, r in enumerate(rows):
+        con.execute("UPDATE topics SET position=? WHERE id=?", (pos, r["id"]))
     return {"ok": True}
 
 
@@ -329,6 +346,7 @@ class NoteIn(BaseModel):
     kind: str | None = None
     title: str | None = None
     body: str | None = None
+    private: bool = False  # a personal note only you see
 
 
 def _note_context(con, note):
@@ -346,15 +364,15 @@ def _note_context(con, note):
     return d
 
 
-def _scope(con, user, course_id, system_id, topic_id):
+def _scope(con, user, course_id, system_id, topic_id, perm="cards"):
     """Where a new note/guideline/video goes: a topic, a subtopic, or the whole course. Checks edit rights."""
     if topic_id:
         system_id = _get(con, "topics", topic_id)["system_id"]
     if system_id:
-        c = edit_system(con, user, system_id)
+        c = edit_system(con, user, system_id, perm)
         return system_id, c["id"]
     if course_id:
-        require_edit(con, user, course_id)
+        require_edit(con, user, course_id, perm)
         return None, course_id
     raise HTTPException(400, "scope_required")
 
@@ -367,21 +385,51 @@ def _scope_sql(alias: str, course_id: int | None, system_id: int | None, topic_i
     return f"{alias}course_id=? AND {alias}system_id IS NULL", (course_id,)
 
 
+def _private_scope(con, user, course_id, system_id, topic_id):
+    """Where a personal item goes. Anyone who can open the course may keep their own items there."""
+    if topic_id:
+        system_id = _get(con, "topics", topic_id)["system_id"]
+    if system_id:
+        c = view_system(con, user, system_id)
+        return system_id, c["id"]
+    if course_id:
+        require_view(con, user, course_id)
+        return None, course_id
+    raise HTTPException(400, "scope_required")
+
+
+def _item(con, user, table, row_id, perm, write=False):
+    """Shared items: open = can view the course, change = has `perm`. Personal items: their owner only."""
+    row = _get(con, table, row_id)
+    course = require_view(con, user, course_of_row(con, table, row_id))
+    if row["private_to"] is not None:
+        if row["private_to"] != user["id"]:
+            raise HTTPException(404, "not_found")
+    elif write and not can_edit(con, user, course, perm):
+        raise HTTPException(403, "forbidden")
+    return course, row
+
+
 @router.get("/api/notes/{note_id}")
 def get_note(note_id: int, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
-    course = require_view(con, user, course_of_row(con, "notes", note_id))
-    d = _note_context(con, _get(con, "notes", note_id))
-    d["can_edit"] = can_edit(user, course)
+    course, row = _item(con, user, "notes", note_id, "notes")
+    d = _note_context(con, row)
+    d["private"] = row["private_to"] is not None
+    d["can_edit"] = d["private"] or can_edit(con, user, course, "notes")
     return d
 
 
 @router.post("/api/notes")
 def create_note(data: NoteIn, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
-    system_id, course_id = _scope(con, user, data.course_id, data.system_id, data.topic_id)
+    if data.private:
+        system_id, course_id = _private_scope(con, user, data.course_id, data.system_id, data.topic_id)
+    else:
+        system_id, course_id = _scope(con, user, data.course_id, data.system_id, data.topic_id, "notes")
     kind = data.kind if data.kind in ("full", "summary", "other") else "full"
     cur = con.execute(
-        "INSERT INTO notes(course_id, system_id, topic_id, kind, title, body, updated_at, updated_by) VALUES (?,?,?,?,?,?,?,?)",
-        (course_id, system_id, data.topic_id, kind, (data.title or "").strip(), data.body or "", now(), user["id"]),
+        "INSERT INTO notes(course_id, system_id, topic_id, kind, title, body, updated_at, updated_by, private_to) VALUES (?,?,?,?,?,?,?,?,?)",
+        (course_id, system_id, data.topic_id, kind, (data.title or "").strip(), data.body or "", now(), user["id"],
+         user["id"] if data.private else None),
     )
     index_item(con, "note", cur.lastrowid, data.title or "", strip_markdown(data.body or ""))
     return {"id": cur.lastrowid}
@@ -389,7 +437,7 @@ def create_note(data: NoteIn, user=Depends(get_current_user), con=Depends(get_db
 
 @router.patch("/api/notes/{note_id}")
 def update_note(note_id: int, data: NoteIn, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
-    require_edit(con, user, course_of_row(con, "notes", note_id))
+    _item(con, user, "notes", note_id, "notes", True)
     if data.title is not None:
         con.execute("UPDATE notes SET title=? WHERE id=?", (data.title.strip(), note_id))
     if data.body is not None:
@@ -404,28 +452,82 @@ def update_note(note_id: int, data: NoteIn, user=Depends(get_current_user), con=
 
 @router.delete("/api/notes/{note_id}")
 def delete_note(note_id: int, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
-    require_edit(con, user, course_of_row(con, "notes", note_id))
+    _item(con, user, "notes", note_id, "notes", True)
+    old = _get(con, "notes", note_id)["file_name"]
     unindex_item(con, "note", note_id)
     con.execute("DELETE FROM notes WHERE id=?", (note_id,))
+    _drop_file_if_unused(con, old)
     return {"ok": True}
+
+
+def _drop_file_if_unused(con, name):
+    """Copied courses share files, so a file goes only when nothing points at it any more."""
+    if not name:
+        return
+    used = con.execute("SELECT (SELECT COUNT(*) FROM notes WHERE file_name=?) + (SELECT COUNT(*) FROM resources WHERE file_name=?)",
+                       (name, name)).fetchone()[0]
+    if not used:
+        try:
+            os.remove(os.path.join(FILES_DIR, name))
+        except OSError:
+            pass
+
+
+@router.post("/api/notes/{note_id}/file")
+def attach_note_file(note_id: int, file: UploadFile = File(...), user=Depends(get_current_user), con=Depends(get_db, scope="function")):
+    """Attach (or replace) the PDF of a note."""
+    _course, row = _item(con, user, "notes", note_id, "notes", True)
+    old = row["file_name"]
+    name, orig = _save_upload(file, FILES_DIR, (".pdf",), PRIVATE_FILE_MAX if row["private_to"] is not None else None)
+    con.execute("UPDATE notes SET file_name=?, file_orig=?, updated_at=?, updated_by=? WHERE id=?", (name, orig, now(), user["id"], note_id))
+    if old and old != name:
+        _drop_file_if_unused(con, old)
+    return {"ok": True, "file_orig": orig}
+
+
+@router.delete("/api/notes/{note_id}/file")
+def remove_note_file(note_id: int, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
+    _item(con, user, "notes", note_id, "notes", True)
+    old = _get(con, "notes", note_id)["file_name"]
+    con.execute("UPDATE notes SET file_name=NULL, file_orig=NULL, updated_at=? WHERE id=?", (now(), note_id))
+    _drop_file_if_unused(con, old)
+    return {"ok": True}
+
+
+@router.get("/api/note-files/{note_id}")
+def get_note_file(note_id: int, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
+    _course, n = _item(con, user, "notes", note_id, "notes")
+    path = os.path.join(FILES_DIR, n["file_name"]) if n["file_name"] else None
+    if not path or not os.path.exists(path):
+        raise HTTPException(404, "not_found")
+    return FileResponse(path, media_type="application/pdf", filename=n["file_orig"] or "note.pdf", content_disposition_type="inline")
 
 
 # ================================================================= resources (guidelines, textbooks)
 RESOURCE_KINDS = ("guideline", "textbook", "journal", "other")
 
 
-def _save_upload(upload: UploadFile, folder: str, allowed_ext: tuple) -> tuple[str, str]:
+PRIVATE_FILE_TYPES = (".pdf", ".png", ".jpg", ".jpeg", ".webp", ".docx", ".pptx")
+PRIVATE_FILE_MAX = 50 * 1024 * 1024  # 50 MB per personal file
+
+
+def _save_upload(upload: UploadFile, folder: str, allowed_ext: tuple, max_bytes: int | None = None) -> tuple[str, str]:
     orig = os.path.basename(upload.filename or "file")
     ext = os.path.splitext(orig)[1].lower()
     if ext not in allowed_ext:
         raise HTTPException(400, "file_type_not_allowed")
     name = f"{uuid.uuid4().hex}{ext}"
     path = os.path.join(folder, name)
-    h = hashlib.sha1()
+    size = 0
     with open(path, "wb") as f:
         while chunk := upload.file.read(1024 * 1024):
-            h.update(chunk)
+            size += len(chunk)
+            if max_bytes and size > max_bytes:
+                break
             f.write(chunk)
+    if max_bytes and size > max_bytes:
+        os.remove(path)
+        raise HTTPException(413, "file_too_large")
     return name, orig
 
 
@@ -434,11 +536,11 @@ def list_resources(kind: str | None = None, user=Depends(get_current_user), con=
     q = ("SELECT r.*, s.name AS system_name, s.icon AS system_icon, t.name AS topic_name, c.title AS course_title, c.icon AS course_icon "
          "FROM resources r LEFT JOIN systems s ON s.id=r.system_id LEFT JOIN topics t ON t.id=r.topic_id "
          "JOIN courses c ON c.id=r.course_id "
-         "WHERE r.course_id IN (SELECT course_id FROM course_members WHERE user_id=?)")
-    args = (user["id"],)
+         "WHERE r.course_id IN (SELECT course_id FROM course_members WHERE user_id=?) AND (r.private_to IS NULL OR r.private_to=?)")
+    args = (user["id"], user["id"])
     if kind in RESOURCE_KINDS:
         q += " AND r.kind=?"
-        args = (user["id"], kind)
+        args = (user["id"], user["id"], kind)
     q += " ORDER BY c.position, r.course_id, r.system_id IS NOT NULL, s.position, r.system_id, r.topic_id IS NOT NULL, r.position, r.id"
     return rows_to_list(con.execute(q, args))
 
@@ -454,22 +556,32 @@ def create_resource(
     system_id: str = Form(""),
     topic_id: str = Form(""),
     course_id: str = Form(""),
+    private: str = Form(""),
     file: UploadFile | None = File(None),
     user=Depends(get_current_user),
     con=Depends(get_db, scope="function"),
 ):
     tid = int(topic_id) if topic_id else None
-    sid, cid = _scope(con, user, int(course_id) if course_id else None, int(system_id) if system_id else None, tid)
+    mine = private.lower() in ("1", "true", "yes")
+    if mine:
+        sid, cid = _private_scope(con, user, int(course_id) if course_id else None, int(system_id) if system_id else None, tid)
+    else:
+        sid, cid = _scope(con, user, int(course_id) if course_id else None, int(system_id) if system_id else None, tid, "guidelines")
     where, wargs = _scope_sql("", cid, sid, tid)
     file_name = file_orig = None
     if file is not None and file.filename:
-        file_name, file_orig = _save_upload(file, FILES_DIR, (".pdf", ".epub", ".png", ".jpg", ".jpeg", ".docx", ".pptx"))
+        if mine:
+            file_name, file_orig = _save_upload(file, FILES_DIR, PRIVATE_FILE_TYPES, PRIVATE_FILE_MAX)
+        else:
+            file_name, file_orig = _save_upload(file, FILES_DIR, (".pdf", ".epub", ".png", ".jpg", ".jpeg", ".webp", ".docx", ".pptx"))
+    elif mine and not url.strip():
+        raise HTTPException(400, "file_or_link_required")
     cur = con.execute(
-        "INSERT INTO resources(course_id, system_id, topic_id, kind, title, organization, year, url, file_name, file_orig, description, position, created_at)"
-        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "INSERT INTO resources(course_id, system_id, topic_id, kind, title, organization, year, url, file_name, file_orig, description, position, created_at, private_to)"
+        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (cid, sid, tid, kind if kind in RESOURCE_KINDS else "other", title.strip(), organization.strip(),
          int(year) if year.strip().isdigit() else None, url.strip(), file_name, file_orig, description,
-         next_position(con, "resources", where, wargs), now()),
+         next_position(con, "resources", where, wargs), now(), user["id"] if mine else None),
     )
     index_item(con, "resource", cur.lastrowid, title, f"{organization} {description}")
     return {"id": cur.lastrowid}
@@ -486,7 +598,7 @@ class ResourceIn(BaseModel):
 
 @router.patch("/api/resources/{rid}")
 def update_resource(rid: int, data: ResourceIn, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
-    require_edit(con, user, course_of_row(con, "resources", rid))
+    _item(con, user, "resources", rid, "guidelines", True)
     for field in ("title", "organization", "url", "description"):
         v = getattr(data, field)
         if v is not None:
@@ -502,7 +614,7 @@ def update_resource(rid: int, data: ResourceIn, user=Depends(get_current_user), 
 
 @router.delete("/api/resources/{rid}")
 def delete_resource(rid: int, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
-    require_edit(con, user, course_of_row(con, "resources", rid))
+    _item(con, user, "resources", rid, "guidelines", True)
     r = _get(con, "resources", rid)
     shared = r["file_name"] and con.execute(
         "SELECT COUNT(*) FROM resources WHERE file_name=? AND id!=?", (r["file_name"], rid)).fetchone()[0]
@@ -518,8 +630,7 @@ def delete_resource(rid: int, user=Depends(get_current_user), con=Depends(get_db
 
 @router.get("/api/files/{rid}")
 def get_file(rid: int, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
-    require_view(con, user, course_of_row(con, "resources", rid))
-    r = _get(con, "resources", rid)
+    _course, r = _item(con, user, "resources", rid, "guidelines")
     if not r["file_name"]:
         raise HTTPException(404, "not_found")
     path = os.path.join(FILES_DIR, r["file_name"])
@@ -580,6 +691,7 @@ class VideoIn(BaseModel):
     channel: str | None = None
     description: str | None = None
     start_seconds: int | None = None
+    private: bool = False
 
 
 @router.get("/api/videos")
@@ -588,25 +700,28 @@ def list_videos(user=Depends(get_current_user), con=Depends(get_db, scope="funct
         "SELECT v.*, s.name AS system_name, s.icon AS system_icon, t.name AS topic_name, c.title AS course_title, c.icon AS course_icon "
         "FROM videos v LEFT JOIN systems s ON s.id=v.system_id LEFT JOIN topics t ON t.id=v.topic_id "
         "JOIN courses c ON c.id=v.course_id "
-        "WHERE v.course_id IN (SELECT course_id FROM course_members WHERE user_id=?) "
+        "WHERE v.course_id IN (SELECT course_id FROM course_members WHERE user_id=?) AND (v.private_to IS NULL OR v.private_to=?) "
         "ORDER BY c.position, v.course_id, v.system_id IS NOT NULL, s.position, v.system_id, v.topic_id IS NOT NULL, v.position, v.id",
-        (user["id"],)))
+        (user["id"], user["id"])))
 
 
 @router.post("/api/videos")
 def create_video(data: VideoIn, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     if not (data.url or "").strip():
         raise HTTPException(400, "url_required")
-    sid, cid = _scope(con, user, data.course_id, data.system_id, data.topic_id)
+    if data.private:
+        sid, cid = _private_scope(con, user, data.course_id, data.system_id, data.topic_id)
+    else:
+        sid, cid = _scope(con, user, data.course_id, data.system_id, data.topic_id, "videos")
     where, wargs = _scope_sql("", cid, sid, data.topic_id)
     vid, lst, start = parse_youtube(data.url)
     title = (data.title or "").strip() or "Video"
     cur = con.execute(
-        "INSERT INTO videos(course_id, system_id, topic_id, title, url, video_id, list_id, start_seconds, channel, description, position, created_at)"
-        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+        "INSERT INTO videos(course_id, system_id, topic_id, title, url, video_id, list_id, start_seconds, channel, description, position, created_at, private_to)"
+        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (cid, sid, data.topic_id, title, data.url.strip(), vid, lst,
          data.start_seconds if data.start_seconds is not None else start, (data.channel or "").strip(),
-         data.description or "", next_position(con, "videos", where, wargs), now()),
+         data.description or "", next_position(con, "videos", where, wargs), now(), user["id"] if data.private else None),
     )
     index_item(con, "video", cur.lastrowid, title, f"{data.channel or ''} {data.description or ''}")
     return {"id": cur.lastrowid, "video_id": vid}
@@ -614,7 +729,7 @@ def create_video(data: VideoIn, user=Depends(get_current_user), con=Depends(get_
 
 @router.patch("/api/videos/{vid_id}")
 def update_video(vid_id: int, data: VideoIn, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
-    require_edit(con, user, course_of_row(con, "videos", vid_id))
+    _item(con, user, "videos", vid_id, "videos", True)
     for field in ("title", "channel", "description"):
         v = getattr(data, field)
         if v is not None:
@@ -632,7 +747,7 @@ def update_video(vid_id: int, data: VideoIn, user=Depends(get_current_user), con
 
 @router.delete("/api/videos/{vid_id}")
 def delete_video(vid_id: int, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
-    require_edit(con, user, course_of_row(con, "videos", vid_id))
+    _item(con, user, "videos", vid_id, "videos", True)
     unindex_item(con, "video", vid_id)
     con.execute("DELETE FROM videos WHERE id=?", (vid_id,))
     return {"ok": True}
@@ -702,7 +817,8 @@ def search(q: str = "", user=Depends(get_current_user), con=Depends(get_db, scop
         elif kind == "note":
             n = con.execute("SELECT n.topic_id, n.course_id, t.name AS topic_name, COALESCE(s.name, c.title) AS system_name, "
                             "COALESCE(s.icon, c.icon) AS icon FROM notes n JOIN courses c ON c.id=n.course_id "
-                            "LEFT JOIN systems s ON s.id=n.system_id LEFT JOIN topics t ON t.id=n.topic_id WHERE n.id=?", (rid,)).fetchone()
+                            "LEFT JOIN systems s ON s.id=n.system_id LEFT JOIN topics t ON t.id=n.topic_id WHERE n.id=? "
+                            "AND (n.private_to IS NULL OR n.private_to=?)", (rid, user["id"])).fetchone()
             if not n or n["course_id"] not in joined:
                 continue
             item["context"] = f"{n['icon'] or ''} {n['system_name'] or ''}" + (f" › {n['topic_name']}" if n["topic_name"] else "")
@@ -714,7 +830,8 @@ def search(q: str = "", user=Depends(get_current_user), con=Depends(get_db, scop
         elif kind in ("resource", "video"):
             table = "resources" if kind == "resource" else "videos"
             x = con.execute(f"SELECT x.*, COALESCE(s.name, c.title) AS system_name, COALESCE(s.icon, c.icon) AS icon FROM {table} x "
-                            f"JOIN courses c ON c.id=x.course_id LEFT JOIN systems s ON s.id=x.system_id WHERE x.id=?", (rid,)).fetchone()
+                            f"JOIN courses c ON c.id=x.course_id LEFT JOIN systems s ON s.id=x.system_id WHERE x.id=? "
+                            f"AND (x.private_to IS NULL OR x.private_to=?)", (rid, user["id"])).fetchone()
             if not x or x["course_id"] not in joined:
                 continue
             item.update({"system_id": x["system_id"], "topic_id": x["topic_id"], "url": x["url"],

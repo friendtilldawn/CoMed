@@ -7,17 +7,17 @@ import { Avatar } from './Social'
 import { SkdiChip } from './Skdi'
 import { Modal } from './ui'
 
-const NODE = 68
-const ROW = 128
+export const NODE = 68
+export const ROW = 128
 const HEADER = 72
 // Bubbles zig-zag centre → right → centre → left, so every connector has a level stretch for its heartbeat.
-const SWAY = [0, 0.62, 0, -0.62]
-const LIP = 6 // the 3D edge under each bubble
+export const SWAY = [0, 0.62, 0, -0.62]
+export const LIP = 6 // the 3D edge under each bubble
 // One heartbeat drawn upright on the flat middle stretch of a connector: [t along the run, y offset px]
 const BEAT = [[0, 0], [0.22, 0], [0.3, -3], [0.36, 0], [0.42, 0], [0.47, 3], [0.53, -13], [0.59, 6], [0.64, 0], [0.76, -4], [0.86, 0], [1, 0]]
 // Progress ring: centred on the bubble *including* its 3D edge, with an even gap all round.
-const RING_R = (NODE + LIP) / 2 + 7
-const RING_BOX = Math.ceil(2 * (RING_R + 3))
+export const RING_R = (NODE + LIP) / 2 + 7
+export const RING_BOX = Math.ceil(2 * (RING_R + 3))
 
 function nodeIcon(topic) {
   if (topic.status === 'locked') return 'lock'
@@ -29,7 +29,7 @@ function nodeIcon(topic) {
 }
 
 // Down from one bubble, a level run across (with the heartbeat kept upright), then down into the next.
-function connectorPath(x1, y1, x2, y2) {
+export function connectorPath(x1, y1, x2, y2) {
   const f = (n) => n.toFixed(1)
   const ym = (y1 + y2) / 2
   const dx = x2 - x1

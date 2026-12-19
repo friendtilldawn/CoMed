@@ -10,6 +10,12 @@ Joining:     join_policy on public/featured courses: open (anyone), code (needs 
 from fastapi import HTTPException
 
 VISIBILITIES = ("private", "public", "featured")
+
+# What can be granted per course (Course settings → Permissions). Admins can always do everything, and so can
+# the owner of a non-featured course. Featured courses are read-only for everyone else unless granted.
+PERMS = ("cards", "quiz", "notes", "guidelines", "videos", "members", "copy")
+SUBJECT_TYPES = ("user", "group", "stage")  # group: editor (the Editor role) | members (everyone in the course)
+GROUPS = ("editor", "members")
 JOIN_POLICIES = ("open", "code", "closed")
 
 
@@ -19,6 +25,11 @@ def join_policy(course) -> str:
     except (IndexError, KeyError):
         p = None
     return p if p in JOIN_POLICIES else "open"
+
+
+def can_copy(con, user, course) -> bool:
+    """Make a copy / download the deck: admins, the owner of a non-featured course, or anyone granted "copy"."""
+    return can_edit(con, user, course, "copy")
 
 
 def get_course(con, course_id):
@@ -44,15 +55,74 @@ def can_view(con, user, course) -> bool:
     if is_listed(course):
         if join_policy(course) == "open":
             return True
-        if course["visibility"] == "featured" and user["can_edit"]:
-            return True
-    return is_member(con, user, course["id"])
-
-
-def can_edit(user, course) -> bool:
-    if user["is_admin"] or course["owner_id"] == user["id"]:
+    if is_member(con, user, course["id"]):
         return True
-    return course["visibility"] == "featured" and bool(user["can_edit"])
+    # Someone granted a permission on a listed course can open it to do their job.
+    return is_listed(course) and bool(granted_perms(con, user, course))
+
+
+def _get(row, key):
+    try:
+        return row[key]
+    except (IndexError, KeyError):
+        return None
+
+
+def granted_perms(con, user, course) -> set:
+    """Permissions given to this person on this course through the Permissions panel."""
+    out = set()
+    rows = con.execute("SELECT perm, subject_type, subject FROM course_grants WHERE course_id=?", (course["id"],)).fetchall()
+    if not rows:
+        return out
+    member = None
+    for r in rows:
+        st, sub = r["subject_type"], r["subject"]
+        if st == "user":
+            hit = sub == str(user["id"])
+        elif st == "stage":
+            hit = bool(_get(user, "stage")) and sub == _get(user, "stage")
+        elif sub == "editor":
+            hit = bool(user["can_edit"])
+        elif sub == "members":
+            if member is None:
+                member = is_member(con, user, course["id"])
+            hit = member
+        else:
+            hit = False
+        if hit:
+            out.add(r["perm"])
+    return out
+
+
+def is_course_manager(user, course) -> bool:
+    """Admins, and the owner of a non-featured course: always everything, and they manage permissions."""
+    return bool(user["is_admin"] or (course["owner_id"] == user["id"] and course["visibility"] != "featured"))
+
+
+def course_perms(con, user, course) -> set:
+    if is_course_manager(user, course):
+        return set(PERMS)
+    return granted_perms(con, user, course) & set(PERMS)
+
+
+def perms_dict(con, user, course) -> dict:
+    mine = course_perms(con, user, course)
+    return {p: p in mine for p in PERMS}
+
+
+def editable_course_ids(con, user, perm="cards") -> list[int] | None:
+    """Courses where this person has `perm` (None = every course, for admins)."""
+    if user["is_admin"]:
+        return None
+    ids = {r[0] for r in con.execute("SELECT id FROM courses WHERE owner_id=? AND visibility!='featured'", (user["id"],))}
+    for c in con.execute("SELECT DISTINCT c.* FROM course_grants g JOIN courses c ON c.id=g.course_id WHERE g.perm=?", (perm,)).fetchall():
+        if perm in granted_perms(con, user, c):
+            ids.add(c["id"])
+    return sorted(ids)
+
+
+def can_edit(con, user, course, perm="cards") -> bool:
+    return perm in course_perms(con, user, course)
 
 
 def require_view(con, user, course_id):
@@ -62,9 +132,9 @@ def require_view(con, user, course_id):
     return c
 
 
-def require_edit(con, user, course_id):
+def require_edit(con, user, course_id, perm="cards"):
     c = require_view(con, user, course_id)
-    if not can_edit(user, c):
+    if not can_edit(con, user, c, perm):
         raise HTTPException(403, "forbidden")
     return c
 
@@ -106,16 +176,16 @@ def view_system(con, user, system_id):
     return require_view(con, user, course_of_system(con, system_id))
 
 
-def edit_system(con, user, system_id):
-    return require_edit(con, user, course_of_system(con, system_id))
+def edit_system(con, user, system_id, perm="cards"):
+    return require_edit(con, user, course_of_system(con, system_id), perm)
 
 
 def view_topic(con, user, topic_id):
     return require_view(con, user, course_of_topic(con, topic_id))
 
 
-def edit_topic(con, user, topic_id):
-    return require_edit(con, user, course_of_topic(con, topic_id))
+def edit_topic(con, user, topic_id, perm="cards"):
+    return require_edit(con, user, course_of_topic(con, topic_id), perm)
 
 
 def joined_ids(con, user) -> list[int]:

@@ -6,6 +6,7 @@ import Icon from '../components/Icon'
 import { Avatar, bannerBg, statusText, StatusDot, StatusSelect, useSocialCounts } from '../components/Social'
 import { formatSeconds } from '../components/studyClock'
 import { ConfirmButton, Empty, ErrorBox, Modal, Spinner, Tabs } from '../components/ui'
+import { StageTag } from '../components/Stage'
 import { useAuth, useLoad, useT, useToast } from '../context'
 
 export function useRelationActions(onDone) {
@@ -87,6 +88,7 @@ function PersonRow({ p, act }) {
         <span className="person-name">
           {p.display_name}
           {p.relation === 'friend' && <Icon name="users" size={14} className="friend-mark" title={t('friends_badge')} />}
+          <StageTag stage={p.stage} />
           {p.relation === 'self' && <span className="pill">{t('you')}</span>}
         </span>
         <StatusLine p={p.presence} className="small" />
@@ -241,7 +243,7 @@ export function Profile() {
         </div>
         <div className="profile-body">
           <h1>{p.display_name}</h1>
-          <span className="muted">@{p.username}{p.is_admin && <span className="pill">{t('role_admin')}</span>}</span>
+          <span className="muted profile-handle">@{p.username} <StageTag stage={p.stage} />{p.is_admin && <span className="pill">{t('role_admin')}</span>}</span>
           {!blocked && <StatusLine p={p.presence} />}
           {p.bio && <p className="profile-bio">{p.bio}</p>}
           {joined && <span className="small muted"><Icon name="calendar" size={14} /> {t('joined_on', { d: joined })}</span>}

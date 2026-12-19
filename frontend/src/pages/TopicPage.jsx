@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { MineBox, mine as mineOf, shared as sharedOf } from '../components/Mine'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api } from '../api'
 import CardManager from '../components/CardManager'
@@ -154,10 +155,10 @@ export default function TopicPage() {
             </div>
           </div>
         )}
-        {tab === 'notes' && <NotesPanel notes={topic.notes} scope={{ topic_id: topic.id }} canEdit={topic.can_edit} />}
+        {tab === 'notes' && <><NotesPanel notes={sharedOf(topic.notes)} scope={{ topic_id: topic.id }} canEdit={!!topic.perms?.notes} /><MineBox kind="notes" items={mineOf(topic.notes)} scope={{ topic_id: topic.id }} /></>}
         {tab === 'cards' && <CardManager topic={topic} onChanged={reload} canEdit={topic.can_edit} />}
-        {tab === 'guidelines' && <ResourceList items={topic.resources} scope={{ topic_id: topic.id }} canEdit={topic.can_edit} onChanged={reload} />}
-        {tab === 'videos' && <VideoList items={topic.videos} scope={{ topic_id: topic.id }} canEdit={topic.can_edit} onChanged={reload} />}
+        {tab === 'guidelines' && <><ResourceList items={sharedOf(topic.resources)} scope={{ topic_id: topic.id }} canEdit={!!topic.perms?.guidelines} onChanged={reload} /><MineBox kind="guidelines" items={mineOf(topic.resources)} scope={{ topic_id: topic.id }} onChanged={reload} /></>}
+        {tab === 'videos' && <><VideoList items={sharedOf(topic.videos)} scope={{ topic_id: topic.id }} canEdit={!!topic.perms?.videos} onChanged={reload} /><MineBox kind="videos" items={mineOf(topic.videos)} scope={{ topic_id: topic.id }} onChanged={reload} /></>}
       </div>
 
       <nav className="prev-next">

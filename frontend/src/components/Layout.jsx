@@ -302,7 +302,7 @@ function StreakChip({ counts }) {
 }
 
 // ------------------------------------------------------------------ notifications
-const KIND_ICON = { reminder_due: '📚', reminder_new: '🌱', reminder_generic: '☄️', streak_risk: '🔥', milestone: '🏆',
+const KIND_ICON = { reminder_due: '🛰️', reminder_new: '🪐', reminder_generic: '☄️', streak_risk: '🔥', milestone: '🏆',
   paused: '😢', friend_request: '👋', friend_accepted: '🤝', test: '🔔' }
 
 function NotificationBell({ count }) {

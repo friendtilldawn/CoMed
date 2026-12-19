@@ -103,11 +103,9 @@ PROG_COLS = ("p.state, p.due, p.stability, p.difficulty, p.reps, p.lapses, p.fsr
 
 def _editable_courses(con, user) -> set | None:
     """None = everything (admin)."""
-    if user["is_admin"]:
-        return None
-    rows = con.execute("SELECT id FROM courses WHERE owner_id=? OR (visibility='featured' AND ?)",
-                       (user["id"], int(bool(user["can_edit"])))).fetchall()
-    return {r[0] for r in rows}
+    from ..perms import editable_course_ids
+    ids = editable_course_ids(con, user)
+    return None if ids is None else set(ids)
 
 
 def _with_intervals(settings, rows, editable=None):

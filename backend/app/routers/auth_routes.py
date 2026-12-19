@@ -8,7 +8,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from starlette.background import BackgroundTask
 
-from ..common import clean_email, token_hash
+from ..common import clean_email, clean_stage, stage_tags, token_hash
 from ..common import (
     SESSION_COOKIE, SESSION_DAYS, clean_settings, create_session, dumps, get_current_user,
     hash_password, public_user, rebuild_search_index, require_admin, user_settings, verify_password,
@@ -33,6 +33,7 @@ def site_settings(con) -> dict:
     if out["default_theme"] not in ("light", "dark", "auto"):
         out["default_theme"] = "light"
     out["allow_registration"] = out["registration"] != "closed"  # kept for older clients
+    out["stage_tags"] = stage_tags(con)
     return out
 
 
@@ -79,6 +80,7 @@ class SetupIn(BaseModel):
     email: str = ""
     display_name: str = ""
     lang: str = "id"
+    stage: str = ""
     seed_outline: bool = True
     seed_demo: bool = True
 
@@ -113,7 +115,7 @@ def setup(data: SetupIn, request: Request, response: Response, con=Depends(get_d
         " VALUES (?,?,?,1,1,?, '{}', ?, ?)",
         (data.username.strip(), hash_password(data.password), data.display_name.strip() or data.username.strip(), lang, now(), email),
     )
-    con.execute("UPDATE users SET settings=? WHERE id=?", (new_user_settings(con), cur.lastrowid))
+    con.execute("UPDATE users SET settings=?, stage=? WHERE id=?", (new_user_settings(con), clean_stage(con, data.stage), cur.lastrowid))
     seed_content(con, cur.lastrowid, outline=data.seed_outline, demo=data.seed_demo)
     rebuild_search_index(con)
     token = create_session(con, cur.lastrowid)
@@ -129,6 +131,7 @@ class RegisterIn(BaseModel):
     display_name: str = ""
     lang: str = "id"
     invite: str = ""
+    stage: str = ""
 
 
 @router.get("/auth/invite/{code}")
@@ -152,12 +155,15 @@ def register(data: RegisterIn, request: Request, response: Response, con=Depends
     if con.execute("SELECT 1 FROM users WHERE username=?", (data.username.strip(),)).fetchone():
         raise HTTPException(400, "username_taken")
     email = clean_email(con, data.email)
+    stage = clean_stage(con, data.stage)
     uid = con.execute(
         "INSERT INTO users(username, password_hash, display_name, is_admin, can_edit, lang, settings, created_at, email)"
         " VALUES (?,?,?,0,0,?,?,?,?)",
         (data.username.strip(), hash_password(data.password), data.display_name.strip() or data.username.strip(),
          data.lang if data.lang in ("id", "en") else "id", new_user_settings(con), now(), email),
     ).lastrowid
+    if stage:
+        con.execute("UPDATE users SET stage=? WHERE id=?", (stage, uid))
     if inv:
         # Atomic: only count the use if the invite still has room (protects against two sign-ups racing).
         cur = con.execute("UPDATE signup_invites SET uses=uses+1 WHERE id=? AND uses < max_uses AND revoked=0", (inv["id"],))
@@ -195,6 +201,7 @@ def logout(request: Request, response: Response, con=Depends(get_db, scope="func
 
 class MeIn(BaseModel):
     email: str | None = None
+    stage: str | None = None
     display_name: str | None = None
     lang: str | None = None
     settings: dict | None = None
@@ -238,6 +245,8 @@ def update_me(data: MeIn, user=Depends(get_current_user), con=Depends(get_db, sc
         con.execute("UPDATE users SET settings=? WHERE id=?", (dumps(s), user["id"]))
     if data.email is not None:
         con.execute("UPDATE users SET email=? WHERE id=?", (clean_email(con, data.email, user["id"]), user["id"]))
+    if data.stage is not None:
+        con.execute("UPDATE users SET stage=? WHERE id=?", (clean_stage(con, data.stage), user["id"]))
     row = dict(con.execute("SELECT * FROM users WHERE id=?", (user["id"],)).fetchone())
     if "real_admin" in user.keys():  # still in "user view"
         row.update(is_admin=0, can_edit=0, real_admin=1)
@@ -267,12 +276,13 @@ class UserIn(BaseModel):
     display_name: str | None = None
     is_admin: bool | None = None
     can_edit: bool | None = None
+    stage: str | None = None
 
 
 @router.get("/users")
 def list_users(admin=Depends(require_admin), con=Depends(get_db, scope="function")):
     rows = con.execute(
-        "SELECT u.id, u.username, u.display_name, u.email, u.is_admin, u.can_edit, u.created_at, "
+        "SELECT u.id, u.username, u.display_name, u.email, u.stage, u.is_admin, u.can_edit, u.created_at, "
         "(SELECT MAX(reviewed_at) FROM review_log l WHERE l.user_id=u.id) AS last_active, "
         "(SELECT COUNT(*) FROM review_log l WHERE l.user_id=u.id) AS reviews, "
         "(SELECT COUNT(*) FROM courses c WHERE c.owner_id=u.id) AS courses "
@@ -318,6 +328,8 @@ def update_user(user_id: int, data: UserIn, admin=Depends(require_admin), con=De
         con.execute("UPDATE users SET is_admin=? WHERE id=?", (int(data.is_admin), user_id))
     if data.can_edit is not None:
         con.execute("UPDATE users SET can_edit=? WHERE id=?", (int(data.can_edit), user_id))
+    if data.stage is not None:
+        con.execute("UPDATE users SET stage=? WHERE id=?", (clean_stage(con, data.stage), user_id))
     return {"ok": True}
 
 

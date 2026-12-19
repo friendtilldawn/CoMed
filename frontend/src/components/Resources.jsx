@@ -4,13 +4,15 @@ import { useT, useToast } from '../context'
 import { secondsToClock, ytEmbed, ytThumb } from '../util'
 import Icon from './Icon'
 import { ConfirmButton, Empty, Field, Modal } from './ui'
+import { isPdf, PdfModal } from './Pdf'
 
 const KINDS = ['guideline', 'textbook', 'journal', 'other']
 
-export function ResourceList({ items, scope, canEdit, onChanged, showContext = false, compactEmpty = false }) {
+export function ResourceList({ items, scope, canEdit, onChanged, showContext = false, compactEmpty = false, mine = false }) {
   const { t, errorText } = useT()
   const toast = useToast()
   const [adding, setAdding] = useState(false)
+  const [reading, setReading] = useState(null)
   const year = new Date().getFullYear()
 
   const remove = async (id) => {
@@ -24,14 +26,15 @@ export function ResourceList({ items, scope, canEdit, onChanged, showContext = f
 
   return (
     <div className="stack">
+      <PdfModal open={!!reading} url={reading ? `/api/files/${reading.id}` : ''} title={reading?.title} onClose={() => setReading(null)} />
       {canEdit && scope && (
         <div className="section-actions">
           <button className="btn btn-ghost" onClick={() => setAdding(true)}>
-            <Icon name="plus" size={18} /> {t('add_resource')}
+            <Icon name="plus" size={18} /> {mine ? t('add_my_file') : t('add_resource')}
           </button>
         </div>
       )}
-      {items.length === 0 && compactEmpty ? null : items.length === 0 ? (
+      {items.length === 0 && (compactEmpty || mine) ? null : items.length === 0 ? (
         <Empty icon="file" title={t('no_resources')}>{t('no_resources_hint')}</Empty>
       ) : (
         <ul className="resource-list">
@@ -53,7 +56,12 @@ export function ResourceList({ items, scope, canEdit, onChanged, showContext = f
                   )}
                   {showContext && r.topic_name && <p className="muted small">↳ {r.topic_name}</p>}
                   <div className="resource-actions">
-                    {r.file_name && (
+                    {r.file_name && isPdf(r.file_orig || r.file_name) && (
+                      <button className="btn btn-small btn-primary" onClick={() => setReading(r)}>
+                        <Icon name="book" size={16} /> {t('read_pdf')}
+                      </button>
+                    )}
+                    {r.file_name && !isPdf(r.file_orig || r.file_name) && (
                       <a className="btn btn-small btn-primary" href={`/api/files/${r.id}`} target="_blank" rel="noreferrer">
                         <Icon name="file" size={16} /> {t('open_file')}
                       </a>
@@ -75,12 +83,15 @@ export function ResourceList({ items, scope, canEdit, onChanged, showContext = f
           })}
         </ul>
       )}
-      <ResourceForm open={adding} onClose={() => setAdding(false)} scope={scope} onSaved={onChanged} />
+      <ResourceForm open={adding} onClose={() => setAdding(false)} scope={scope} onSaved={onChanged} mine={mine} />
     </div>
   )
 }
 
-function ResourceForm({ open, onClose, scope, onSaved }) {
+const MINE_TYPES = '.pdf,.png,.jpg,.jpeg,.webp,.docx,.pptx'
+const MINE_MAX = 50 * 1024 * 1024
+
+function ResourceForm({ open, onClose, scope, onSaved, mine = false }) {
   const { t, errorText } = useT()
   const toast = useToast()
   const [f, setF] = useState({ title: '', kind: 'guideline', organization: '', year: '', url: '', description: '' })
@@ -92,7 +103,8 @@ function ResourceForm({ open, onClose, scope, onSaved }) {
     setSaving(true)
     try {
       const fd = new FormData()
-      Object.entries(f).forEach(([k, v]) => fd.append(k, v))
+      Object.entries(mine ? { ...f, kind: 'other' } : f).forEach(([k, v]) => fd.append(k, v))
+      if (mine) fd.append('private', '1')
       if (scope?.system_id) fd.append('system_id', scope.system_id)
       if (scope?.topic_id) fd.append('topic_id', scope.topic_id)
       if (scope?.course_id) fd.append('course_id', scope.course_id)
@@ -114,9 +126,31 @@ function ResourceForm({ open, onClose, scope, onSaved }) {
     <Modal
       open={open}
       onClose={onClose}
-      title={t('add_resource')}
-      footer={<button className="btn btn-primary" disabled={!f.title.trim() || saving} onClick={save}>{t('save')}</button>}
+      title={mine ? t('add_my_file') : t('add_resource')}
+      footer={<button className="btn btn-primary" disabled={!f.title.trim() || saving || (mine && !file && !f.url.trim())} onClick={save}>{saving && file ? t('uploading') : t('save')}</button>}
     >
+      {mine ? (
+        <div className="form">
+          <p className="small muted mine-note"><Icon name="lock" size={14} /> {t('mine_only_you')}</p>
+          <Field label={t('choose_file')} hint={t('mine_file_hint')}>
+            <input type="file" accept={MINE_TYPES} onChange={(e) => {
+              const fl = e.target.files?.[0] || null
+              if (fl && fl.size > MINE_MAX) { toast(t('err_file_too_large'), 'error'); e.target.value = ''; return }
+              setFile(fl)
+              if (fl && !f.title.trim()) setF((s) => ({ ...s, title: fl.name.replace(/\.[^.]+$/, '') }))
+            }} />
+          </Field>
+          <Field label={t('title')}>
+            <input value={f.title} onChange={set('title')} />
+          </Field>
+          <Field label={t('url')} hint={t('mine_link_hint')}>
+            <input type="url" value={f.url} onChange={set('url')} placeholder="https://" />
+          </Field>
+          <Field label={t('description')}>
+            <input value={f.description} onChange={set('description')} />
+          </Field>
+        </div>
+      ) : (
       <div className="form">
         <Field label={t('title')}>
           <input value={f.title} onChange={set('title')} placeholder="PNPK Tata Laksana …" autoFocus />
@@ -144,11 +178,12 @@ function ResourceForm({ open, onClose, scope, onSaved }) {
           <input value={f.description} onChange={set('description')} placeholder={t('resource_desc_ph')} />
         </Field>
       </div>
+      )}
     </Modal>
   )
 }
 
-export function VideoList({ items, scope, canEdit, onChanged, showContext = false, compactEmpty = false }) {
+export function VideoList({ items, scope, canEdit, onChanged, showContext = false, compactEmpty = false, mine = false }) {
   const { t, errorText } = useT()
   const toast = useToast()
   const [adding, setAdding] = useState(false)
@@ -168,11 +203,11 @@ export function VideoList({ items, scope, canEdit, onChanged, showContext = fals
       {canEdit && scope && (
         <div className="section-actions">
           <button className="btn btn-ghost" onClick={() => setAdding(true)}>
-            <Icon name="plus" size={18} /> {t('add_video')}
+            <Icon name="plus" size={18} /> {mine ? t('add_my_video') : t('add_video')}
           </button>
         </div>
       )}
-      {items.length === 0 && compactEmpty ? null : items.length === 0 ? (
+      {items.length === 0 && (compactEmpty || mine) ? null : items.length === 0 ? (
         <Empty icon="play" title={t('no_videos')}>{t('no_videos_hint')}</Empty>
       ) : (
         <div className="video-grid">
@@ -219,19 +254,19 @@ export function VideoList({ items, scope, canEdit, onChanged, showContext = fals
           })}
         </div>
       )}
-      <VideoForm open={adding} onClose={() => setAdding(false)} scope={scope} onSaved={onChanged} />
+      <VideoForm open={adding} onClose={() => setAdding(false)} scope={scope} onSaved={onChanged} mine={mine} />
     </div>
   )
 }
 
-function VideoForm({ open, onClose, scope, onSaved }) {
+function VideoForm({ open, onClose, scope, onSaved, mine = false }) {
   const { t, errorText } = useT()
   const toast = useToast()
   const [f, setF] = useState({ url: '', title: '', channel: '', description: '' })
   const set = (k) => (e) => setF((s) => ({ ...s, [k]: e.target.value }))
   const save = async () => {
     try {
-      await api.post('/api/videos', { ...f, system_id: scope?.system_id, topic_id: scope?.topic_id, course_id: scope?.course_id })
+      await api.post('/api/videos', { ...f, system_id: scope?.system_id, topic_id: scope?.topic_id, course_id: scope?.course_id, private: mine })
       toast(t('saved'))
       setF({ url: '', title: '', channel: '', description: '' })
       onSaved?.()
@@ -244,10 +279,11 @@ function VideoForm({ open, onClose, scope, onSaved }) {
     <Modal
       open={open}
       onClose={onClose}
-      title={t('add_video')}
+      title={mine ? t('add_my_video') : t('add_video')}
       footer={<button className="btn btn-primary" disabled={!f.url.trim()} onClick={save}>{t('save')}</button>}
     >
       <div className="form">
+        {mine && <p className="small muted mine-note"><Icon name="lock" size={14} /> {t('mine_only_you')}</p>}
         <Field label={t('video_url')} hint={t('video_url_hint')}>
           <input type="url" value={f.url} onChange={set('url')} placeholder="https://youtu.be/…" autoFocus />
         </Field>

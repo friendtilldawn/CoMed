@@ -28,10 +28,8 @@ class ReportIn(BaseModel):
 
 def _editable_course_ids(con, user) -> list[int] | None:
     """Courses whose cards this person can fix. None = every course (admins)."""
-    if user["is_admin"]:
-        return None
-    return [r[0] for r in con.execute("SELECT id FROM courses WHERE owner_id=? OR (visibility='featured' AND ?)",
-                                      (user["id"], 1 if user["can_edit"] else 0))]
+    from ..perms import editable_course_ids
+    return editable_course_ids(con, user)
 
 
 @router.get("/cards/{card_id}/reports")
@@ -39,7 +37,7 @@ def card_report_state(card_id: int, user=Depends(get_current_user), con=Depends(
     course = require_view(con, user, course_of_card(con, card_id))
     mine = {r["kind"]: dict(r) for r in con.execute(
         "SELECT id, kind, reason, note FROM card_reports WHERE card_id=? AND user_id=? AND status='open'", (card_id, user["id"]))}
-    editor = can_edit(user, course)
+    editor = can_edit(con, user, course)
     out = {"can_edit": editor, "mine": mine}
     if editor:
         out["open"] = rows_to_list(con.execute(
@@ -53,7 +51,7 @@ def report_card(card_id: int, data: ReportIn, user=Depends(get_current_user), co
     course = require_view(con, user, course_of_card(con, card_id))
     if data.kind not in KINDS:
         raise HTTPException(400, "invalid_kind")
-    if data.kind == "edit" and not can_edit(user, course):
+    if data.kind == "edit" and not can_edit(con, user, course):
         raise HTTPException(403, "forbidden")
     reason = data.reason if data.reason in REASONS else "other"
     note = (data.note or "").strip()[:1000]
@@ -139,7 +137,7 @@ def resolve(rid: int, data: ResolveIn, user=Depends(get_current_user), con=Depen
     if not r:
         raise HTTPException(404, "not_found")
     course = get_course(con, course_of_card(con, r["card_id"]))
-    if not can_edit(user, course):
+    if not can_edit(con, user, course):
         raise HTTPException(403, "forbidden")
     status = data.status if data.status in ("resolved", "dismissed") else "resolved"
     con.execute("UPDATE card_reports SET status=?, resolved_by=?, resolved_at=? WHERE id=?", (status, user["id"], now(), rid))
@@ -150,7 +148,7 @@ def resolve(rid: int, data: ResolveIn, user=Depends(get_current_user), con=Depen
 def resolve_card(card_id: int, data: ResolveIn, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     """Close every open report and flag on a card at once (after fixing it)."""
     course = get_course(con, course_of_card(con, card_id))
-    if not can_edit(user, course):
+    if not can_edit(con, user, course):
         raise HTTPException(403, "forbidden")
     status = data.status if data.status in ("resolved", "dismissed") else "resolved"
     n = con.execute("UPDATE card_reports SET status=?, resolved_by=?, resolved_at=? WHERE card_id=? AND status='open'",

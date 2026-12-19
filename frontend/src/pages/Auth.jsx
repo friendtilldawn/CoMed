@@ -3,6 +3,7 @@ import { api } from '../api'
 import { Brand } from '../components/Layout'
 import Icon from '../components/Icon'
 import { useAuth, useT } from '../context'
+import { StagePicker } from '../components/Stage'
 
 function LangSwitch() {
   const { lang, setLang } = useT()
@@ -14,7 +15,7 @@ function LangSwitch() {
   )
 }
 
-const EMPTY = { username: '', email: '', password: '', confirm: '', display_name: '', invite: '', seed_outline: true, seed_demo: true }
+const EMPTY = { username: '', email: '', password: '', confirm: '', display_name: '', invite: '', stage: '', seed_outline: true, seed_demo: true }
 
 // Invite links look like /join/ABCD-EFGH (or ?invite=ABCD-EFGH).
 function inviteFromUrl() {
@@ -75,7 +76,7 @@ export default function AuthPage({ setup }) {
     }
     setBusy(true)
     try {
-      const body = { username: f.username, email: f.email, password: f.password, display_name: f.display_name, lang }
+      const body = { username: f.username, email: f.email, password: f.password, display_name: f.display_name, stage: f.stage, lang }
       const r = setup
         ? await api.post('/api/auth/setup', { ...body, seed_outline: f.seed_outline, seed_demo: f.seed_demo })
         : register
@@ -115,6 +116,7 @@ export default function AuthPage({ setup }) {
             <input value={f.display_name} onChange={set('display_name')} autoComplete="name" placeholder={t('display_name_ph')} />
           </label>
         )}
+        {newAccount && <StagePicker value={f.stage} onChange={(s) => setF((x) => ({ ...x, stage: s }))} label={t('stage_signup')} />}
         <label className="field">
           <span className="field-label">{newAccount ? t('username') : t('username_or_email')}</span>
           <input value={f.username} onChange={set('username')} autoComplete="username" required minLength={2} autoCapitalize="none" autoCorrect="off" spellCheck={false} />

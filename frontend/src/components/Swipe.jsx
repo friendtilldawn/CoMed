@@ -85,7 +85,11 @@ export function SwipeCard({ armed, enabled, onSwipe, onTap, resetKey, children }
     const s = g.current
     g.current = null
     if (!s || s.id !== e.pointerId) return
-    if (!s.axis) { if (!armed) onTap?.(); return }
+    if (!s.axis) {
+      const sel = window.getSelection?.()
+      if (!armed && !e.target.closest?.('mark.hl') && (!sel || sel.isCollapsed)) onTap?.()
+      return
+    }
     if (s.mode !== 'swipe' || !pos) { setPos(null); return }
     const dist = s.axis === 'x' ? Math.abs(pos.dx) : Math.abs(pos.dy)
     const speed = dist / Math.max(1, performance.now() - s.t)

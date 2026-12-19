@@ -12,7 +12,7 @@ The interface switches between **Bahasa Indonesia** and **English**. Notes and c
 |---|---|
 | ![Home on desktop and phone](docs/screens/home.png) | ![A review card with the answer shown, desktop and phone](docs/screens/study.png) |
 | **Home**: Kome's nudge, what's due, daily goal, Socials panel | **Review**: answer shown, next interval on every button |
-| ![A topic note on desktop and phone](docs/screens/notes.png) | ![Course leaderboard on desktop and phone](docs/screens/leaderboard.png) |
+| ![A subtopic note on desktop and phone](docs/screens/notes.png) | ![Course leaderboard on desktop and phone](docs/screens/leaderboard.png) |
 | **Notes**: per system and per disease, with callouts | **Leaderboard**: weekly and all-time, per course |
 | ![Socials list with statuses on desktop and phone](docs/screens/people.png) | ![A profile with banner, status and stats](docs/screens/profile.png) |
 | **Socials**: who's studying, online, away or busy | **Profiles**: photo, banner, bio and study stats |
@@ -31,26 +31,42 @@ The interface switches between **Bahasa Indonesia** and **English**. Notes and c
 - **Card categories built for rotations**: Definition & criteria · Clinical features · Investigations · Treatment · Red flags · Other · Physiology. New cards are taught in that order, so **physiology comes last** (admins can turn this off in Admin → Server → Study rules).
 - **Rating buttons** carry an emoji: 😵 Again · 😓 Hard · 🙂 Good · 🤩 Easy.
 - **Swipe to answer** on phones and tablets: once the answer shows, swipe **left** 😵 Again, **down** 😓 Hard, **right** 🙂 Good, **up** 🤩 Easy. Tap the card to show the answer. A long answer scrolls first; the card only moves once you reach the end. A short animated guide appears the first time, and Settings → Study can turn swiping off or show the guide again.
+- **Permissions** (Course settings → Permissions, for admins and the owner of a non-featured course): give each part of running a course to whoever helps with it — *Edit flashcards & roadmap*, *Edit quiz*, *Add notes*, *Add guidelines*, *Add videos*, *Manage members* and *Copy & download*. Each can go to groups (**Editors**: everyone with the Editor role; **Everyone in this course**), to role tags (e.g. everyone tagged *Dokter Muda*) and to specific people, in any mix. Admins (and the owner of a non-featured course) can always do everything. **Featured courses are read-only** for everyone else unless given a permission. When upgrading, every existing featured course gets the Editors group on cards, quiz, notes, guidelines and videos, so editors keep working until you change it.
+- **Personal items ("Only you")**: on the Notes, Guidelines and Videos tabs of any course, topic or subtopic you can open (featured ones included), an *Only you* box sits under the shared items. Add your own notes (text or PDF), files (PDF, JPG, PNG, WebP, Word, PowerPoint, up to 50 MB each, or just a link) and videos. Nobody else sees them, admins included: they're left out of everyone else's lists, search, Library, course copies and downloads. You can edit or delete your own items any time.
+- **Course members**: Course settings → **Members** (admins and anyone with *Manage members*), or the people button in Admin → Courses: see who's in a course, add people (search and tick several at once) and remove them. In an open course removed people can join again, so set *Who can join* to a code or closed to keep them out.
+- **Copy and download** (*Make my own copy*, *Download JSON*, *Download .comed*) are for admins, the owner of a non-featured course, and anyone given *Copy & download*.
+- **Leaderboard at a glance**: a small *#3 this week* chip in the course header and a top-3 strip above the topics on the Learn tab (both open the full board), plus little faces on each topic showing who has studied there lately (friends first). Only people who share their progress appear.
+- **Reminders from Kome** are space-themed with a medical wink (orbit, launch countdowns, meteor showers… and the occasional code blue).
+- **Personal highlights** on flashcards and quiz questions (stem, options and explanation). Only you see yours, on every device you sign in on. Select words (mouse, or long-press on touch) and pick a colour, or press **H** to use your last colour. For tablets and phones, turn on the **highlighter** (marker button in the top bar, or **H** with nothing selected) and drag a finger, pen or mouse over the words; one finger draws, two fingers still scroll. Tap a highlight to recolour or remove it (in highlighter mode a tap removes it). Highlighting over an existing highlight merges them. Swiping and tap-to-reveal pause while the highlighter is on. Highlights are saved as the words plus a little surrounding text, so they survive edits elsewhere on the card; if the highlighted words themselves are changed, that highlight disappears.
 - **Flag a card** (🏳 button or `R`): anyone can **report a problem** (wrong, outdated, typo, unclear, duplicate, other, plus a note). People who can edit the course can also flag it to **edit later**. Both land in **Cards to fix** (profile menu, with a count), where editors open the card in the editor, mark it fixed or dismiss the report. The course owner, or the admins for a featured course, get a notification for each new report.
 - **Skip until tomorrow** (⏩ button or `S`): the card leaves this session and comes back on the next study day. A due card's date moves to tomorrow; a new card stays new but is left out of Learn until then. Its memory data doesn't change.
 
 **Courses**
-- **A course is a system** (Neurologi, Kardiologi, Obsgin, Bedah…). Inside it are **subtopics** (Neuroanatomi, Stroke, Infeksi, Degeneratif…), and inside each subtopic is the **roadmap** of topics (Stroke iskemik, Stroke hemoragik…) with their cards. Stats show progress **by course**.
+- **A course is a system** (Neurologi, Kardiologi, Obsgin, Bedah…). Inside it are **topics** (Neuroanatomi, Stroke, Infeksi, Degeneratif…), and inside each topic is the **roadmap** of subtopics (Stroke iskemik, Stroke hemoragik…) with their cards. Stats show progress **by course**.
 - Each person has an **active course** (switch it from the menu or the course page). Reviews still cover every course you've joined, so nothing falls behind.
 - **Featured courses** come from you, the admin (the "provider"). They're official and anyone can join. Mark one as **auto-join** and every current and future account gets it, like the built-in *Kurikulum Koas*.
 - **Private courses**: anything a user creates or imports is visible only to them.
 - **Public courses**: a user can share their course. It shows up under *Shared by the community* in **Discover**, where others can join it, but only the owner can edit it. Anyone can also **make their own copy** of a course to edit freely.
 - **Discover** page: featured courses, community courses, your courses, search, plus buttons to create a course or import an .apkg as a new course. Admins set the **order of featured courses** with the arrows in Admin → Courses.
-- **Who can join** (public and featured courses, in the course's settings tab or Admin → Courses): **Anyone**, **With a code**, or **Closed**. With a code, people see the course in Discover but need the 6-letter code (shown to the owner/admin, with *Copy* and *New code*) before they can open it. Closed keeps current members and lets no one new in. A course invite sent in Messages gets past a code but not a closed course.
-- **SKDI levels** on topics (4A, 4B, 3A, 3B, 2, 1), set in the topic form or from a deck file. With the **SKDI order** study rule on (the default), each roadmap section lists level 4 first, then 3A/3B, 2, 1 and topics without a level, and *Learn new* in a course picks the highest-level next topic across its subtopics. Each bubble shows its level. Turn the rule off in Admin → Server → Study rules to go back to the written order.
-- **Notes, Guidelines and Videos tabs on every course**: add items for the whole course (an overview, a study plan, the main guideline), and everything added to its subtopics and topics shows up there too, grouped by subtopic.
+- **Who can join** (public and featured courses, in the course's settings tab or Admin → Courses): **Anyone**, **With a code**, or **Closed**. With a code, people see the course in Discover but need a **join code** before they can open it. The owner (or an admin) makes codes in the course's settings tab or from **Codes** in Admin → Courses: single-use or up to 100 uses (or no limit), an expiry (1 / 7 / 30 / 90 days or never), a note saying who it's for, and up to 50 at once (e.g. one single-use code per student, with *Copy all*). The list shows how many times each code was used and by whom; cancel any code at any time. People can type a code on the course page, or use **Have a code?** in Discover, which takes them straight to the right course. A code's link (`/discover?code=ABCD-2345`) fills it in for them. Closed keeps current members and lets no one new in. A course invite sent in Messages gets past a code but not a closed course.
+- **SKDI levels** on subtopics (4A, 4B, 3A, 3B, 2, 1), set in the subtopic form or from a deck file. With the **SKDI order** study rule on (the default), a subtopic is placed by its level when it's added or its level changes (4 → 3A/3B → 2 & 1 → no level, inside its section), and *Learn new* in a course picks the highest-level next subtopic across its topics. Editors can still move subtopics with the arrows, or press **Sort by SKDI** in Manage to re-sort a roadmap. Each bubble shows its level.
+- **Quiz tab on every course**: a roadmap of quiz subtopics ("Stroke & TIA", "Epilepsi"…), each holding clinical questions:
+  - **Case vignettes with options A–E** (one correct answer) and **fill-in-the-blank** questions (several accepted answers; capitals, spaces and punctuation don't matter, and there's a "my answer means the same" button).
+  - After answering: right/wrong, the **explanation**, and links to **related cards and notes** in the course.
+  - **Runs and stars**: each topic has a fixed set of questions (same questions, same order every time). A run goes through all of them and scores up to 3★: **3★ for a perfect run, 2★ from 70%, 1★ from 50%**. Your best run is the one that counts, so a better run replaces the old score and a worse one never lowers it. The result screen shows your stars, score and whether it's a new best.
+  - **Unlocking**: the first topic with questions is open; each next one opens once every topic before it that has questions has at least 1★. Topics without questions ("coming soon") never block. Editors with the *Edit quiz* permission see everything open.
+  - **Endless mode** sits at the end of the roadmap and opens once every topic has at least 1★: shuffled questions from all topics for as long as you like, with a running score and streak (it doesn't change your stars).
+  - *Retry wrong* still lets you practise the questions you missed, without stars.
+  - Order: new quiz subtopics are placed by SKDI level (4 → 3 → 2 & 1); editors use **Arrange** to move them by hand or **Sort by SKDI**. The question editor is full screen with a live preview and a search box for linking cards and notes. Time spent on questions counts as study time.
+  - Starting content: Neurologi has an outline of 11 quiz subtopics ordered by SKDI, with **three example questions in "Stroke & TIA"** (two vignettes, one fill-in-the-blank) to copy the format from. Every other course gets one placeholder quiz subtopic per topic, with no questions or SKDI level yet.
+- **Notes, Guidelines and Videos tabs on every course**: add items for the whole course (an overview, a study plan, the main guideline), and everything added to its topics and subtopics shows up there too, grouped by topic.
 - **Leaderboards (on by default)**: in each shared course, members show their XP, cards learned, mastery and streak. There's a weekly and an all-time view. XP is 1–3 per answer (by grade), +5 per new card learned, +1 per correct drill answer. Anyone can hide themselves from a course's board (Leaderboard tab) or for every new course they join (Settings → Privacy), and the admin can switch leaderboards off for the whole server.
 
 **Focus and packages**
 - **Packages** bundle courses, e.g. *Paket Stase Mayor* (IPD, IKA, Obsgin, Bedah) or *Paket UKMPPD* (every system). Admins create them in **Admin → Packages**; they appear at the top of **Discover**.
 - **Focus**: tap *Focus on this* on a package, or pick your own courses (Home → *Set your focus*, or Discover → *Pick my own*). Courses you aren't in yet are joined for you.
-- Focused courses go **first on Home** (in the order you picked), at the top of the course switcher, and first in mixed review sessions. Home gets **Review focus** and **Learn new in focus** buttons; new cards are shared out so the focused course you've studied least today comes next. Reminders suggest a focused topic.
-- A **rotation** (stase) now links to a course: countdown, daily target and next topic for that course on Home.
+- Focused courses go **first on Home** (in the order you picked), at the top of the course switcher, and first in mixed review sessions. Home gets **Review focus** and **Learn new in focus** buttons; new cards are shared out so the focused course you've studied least today comes next. Reminders suggest a focused subtopic.
+- A **rotation** (stase) now links to a course: countdown, daily target and next subtopic for that course on Home.
 
 **Desktop layout**
 - The left menu has five places: **Home, Learn, Review, Discover, Library**. Above them sits your **current course**, which you can switch from a dropdown. Below them, today's goal fills up as you study.
@@ -74,6 +90,7 @@ The interface switches between **Bahasa Indonesia** and **English**. Notes and c
 
 **Socials**
 - **Everyone on the server sees everyone** in the Socials tab. Friends are an extra layer on top: send a request, they accept, and you show up in each other's *Friends* list. You can remove a friend at any time.
+- **Role tag**: *Preclinical* (Preklinik), *Clinical* (Dokter Muda) or *Doctor* (Dokter), shown next to your name on your profile, in Socials and on leaderboards. Pick it when you sign up or in Settings → Profile (or *Don't show*); admins can set it in Admin → Users. Admins manage the list in **Admin → Server → Role tags**: rename a tag (Indonesian and English names), pick its colour, reorder, add new ones (e.g. *Residen*) or delete one, which removes it from everyone who had it.
 - **Status** next to every photo: 🟢 *Studying &lt;course&gt;* (during a learn, review or drill session) or *Online*, 🟡 *Away* (tab still open but no activity for 15 minutes), 🔴 *Do not disturb*, ⚪ *Offline*. Pick *Online* (switches to Studying or Away by itself), *Do not disturb* (no message or reminder pop-ups; they still land in the bell) or *Appear offline* from the status dropdown in your profile menu, at the top of Socials, or in Settings → Socials.
 - **Who can see my status**: everyone (default), friends only, or nobody. People who can't see it see you as offline. A private course's name is only shown to people who can open that course.
 - **Profiles**: photo, banner (an image or one of 8 colours), a short bio, streak, cards learned, reviews this week, friends and public courses. Photos are cropped and shrunk in the browser before upload.
@@ -91,7 +108,7 @@ The interface switches between **Bahasa Indonesia** and **English**. Notes and c
 - **Courses**: every course on the server, including private ones. Change visibility (private / public / featured), toggle auto-join, set who can join, reorder featured courses, or delete.
 - **Themes**: build custom themes for everyone. Pick 10 colours for light and for dark mode, a font and corner style, with a live preview.
 - **Server**: server name (shown in the menu, browser tab and link previews), who can create an account (invite only / anyone / nobody), public address (used in invite links and link previews), theme for new users, leaderboards on/off, and default language.
-- **Study rules** (Admin → Server): cards per batch, target retention, most reviews per day, when a new day starts, topics unlocking in order, physiology last and quiz shuffling. They apply to everyone. Members keep their own new-cards-per-day, daily goal and time zone in Settings.
+- **Study rules** (Admin → Server): cards per batch, target retention, most reviews per day, when a new day starts, subtopics unlocking in order, physiology last and quiz shuffling. They apply to everyone. Members keep their own new-cards-per-day, daily goal and time zone in Settings.
 - **See as a regular user**: from the profile menu (or Settings on a phone). The app reloads as a regular member would see it, with admin tools hidden and admin actions blocked, on that device only. A dark bar at the top has *Back to admin view*.
 
 **Accounts**
@@ -104,18 +121,20 @@ The interface switches between **Bahasa Indonesia** and **English**. Notes and c
 - New accounts start in **light** mode (the admin can change this default). Each person can pick **light / night shift (dark) / follow device**, an **accent colour** (8 presets), or any **custom theme** the admin made. Button text colour adjusts automatically so it stays readable.
 
 **Organising**
-- **Systems → topics → cards**, with a path for each system. Topics unlock in order (Duolingo-style). You can turn locking off, or open a single locked topic if a patient needs it today. Each topic node shows progress, and goes gold once ≥80% of its cards are mature.
+- **Systems → subtopics → cards**, with a path for each system. Subtopics unlock in order (Duolingo-style). You can turn locking off, or open a single locked subtopic if a patient needs it today. Each subtopic node shows progress, and goes gold once ≥80% of its cards are mature.
 - **Rotation mode (Stase)**: set your current rotation, link it to a system, add the exam date. Home then shows a countdown and how many new cards per day you need to finish in time.
 - **Notes**: full notes and summaries for a whole system *and* for each disease. Markdown with tables, images, and callouts (`> [!REDFLAG]`, `> [!PEARL]`, `> [!NOTE]`…). There's a one-tap high-yield template (definition, diagnostic criteria, tests, DDx, management, red flags, when to refer…). Adjustable text size for reading on a phone.
-- **Guidelines & textbooks**: link or upload PDFs per system/topic, tagged guideline / textbook / journal with the year. Anything 5+ years old is marked, which helps for journal-reading requirements.
+- **Guidelines & textbooks**: link or upload PDFs per system/subtopic, tagged guideline / textbook / journal with the year. Anything 5+ years old is marked, which helps for journal-reading requirements.
+- **Built-in PDF reader** (PDF.js) for uploaded PDFs, the same on phones, tablets and computers: page jump, zoom (buttons, pinch, or Ctrl + scroll), tap the percentage to switch between *fit* and *full width*, search inside the PDF, dark pages, download, and **Contents** for PDFs that have bookmarks (a side panel on computers and tablets that can stay open, a sheet on phones; chapters fold open, the section you're reading is marked, and jumping keeps your zoom). It reopens each PDF at the page you left it on (per device), and only downloads the reader the first time you open a PDF. Keys: ←/→ pages, +/− zoom, Ctrl+F search, Esc close.
+- **PDF notes**: a note can carry a PDF (slides, handouts). Use **Add PDF** on any Notes tab, or attach/replace/remove one in the note editor; the note page shows the PDF in the reader (with a full-screen button) and any text you write below it. Notes with a PDF show a PDF badge in the list.
 - **Videos**: paste YouTube links (timestamps and playlists work). They play inside the app.
-- **Library** page with every guideline and video, and **full-text search** across cards, notes, topics, guidelines and videos.
+- **Library** page with every guideline and video, and **full-text search** across cards, notes, subtopics, guidelines and videos.
 
 **Getting content in**
-- **Anki .apkg import**: old and new Anki formats (including the zstd-compressed `collection.anki21b`), images, audio, cloze, and reversed cards. Subdecks can become topics automatically, and categories are guessed from Anki tags. Re-importing a deck updates its cards instead of making duplicates.
+- **Anki .apkg import**: old and new Anki formats (including the zstd-compressed `collection.anki21b`), images, audio, cloze, and reversed cards. Subdecks can become subtopics automatically, and categories are guessed from Anki tags. Re-importing a deck updates its cards instead of making duplicates.
 - **Card editor**: cards are edited the way they look. The toolbar has bold, italic, underline, highlight, red text, heading, lists, sub/superscript, links, images (or just paste a screenshot), tables (Tab moves between cells), pearl and red-flag boxes, and a **Cloze** button (`Ctrl+Shift+C`) that hides the selected words. `</>` shows the HTML. Cards imported from Anki keep their own layout. **New cards open full screen** with a live preview (`Ctrl+Enter` saves and starts the next one); editing during a review still uses the quick pop-up.
 - **Paste many**: paste lines of `front | back | category` (tabs, semicolons and Markdown tables also work). The paste window has a **Copy prompt** button. Paste that prompt and your notes into Claude/ChatGPT, then paste the result back in.
-- **First-run outline**: 20 systems plus a suggested topic outline for each, so the paths are ready to fill in. There's also a small sample topic (Acute Coronary Syndrome, based on ESC 2023). Sample content: always verify against current guidelines.
+- **First-run outline**: 20 systems plus a suggested subtopic outline for each, so the paths are ready to fill in. There's also a small sample subtopic (Acute Coronary Syndrome, based on ESC 2023). Sample content: always verify against current guidelines.
 
 **Everything else**
 - Multi-user: share one server with your study group. Progress is personal. Featured content is protected, while users fully control their own courses.
@@ -162,12 +181,12 @@ This works, but the container won't appear in the TrueNAS Apps UI. If you prefer
 
 ### First run
 
-The first visit asks you to create the **admin account** and choose whether to add the topic outline and sample topic. These go into a featured, auto-join course called *Kurikulum Koas*. To bring friends in, send them an invite link from **Admin → Invites**, or add accounts yourself under **Admin → Users**.
+The first visit asks you to create the **admin account** and choose whether to add the subtopic outline and sample subtopic. These go into a featured, auto-join course called *Kurikulum Koas*. To bring friends in, send them an invite link from **Admin → Invites**, or add accounts yourself under **Admin → Users**.
 
 ### Upgrading from the first version
 
 Just update the image and restart. On start-up the database upgrades itself:
-- All existing systems/topics/cards move into a **featured, auto-join course** named *Kurikulum Koas* (rename it from the course page).
+- All existing systems/subtopics/cards move into a **featured, auto-join course** named *Kurikulum Koas* (rename it from the course page).
 - Every existing user is enrolled in it, and **all progress, notes and files are kept**.
 - Existing users keep their old "can edit content" flag, which now means **Editor** (can edit featured courses). Review it under Admin → Users.
 
@@ -175,9 +194,21 @@ Snapshot the dataset before upgrading, just in case.
 
 **Coming from the MedStudy name?** The database file is renamed from `medstudy.db` to `comed.db` automatically on first start, and a server name still set to "MedStudy" becomes "CoMed". The Docker image is now `ghcr.io/<your-username>/comed`. Change the `image:` line of the app in TrueNAS (Apps → the app → Edit) once the new build has finished. Your dataset path stays exactly as it is.
 
+### Naming
+
+CoMed's hierarchy is **course** (a system, e.g. Neurologi) → **topic** (e.g. Stroke) → the **roadmap** of **subtopics** inside it. In deck files and the code these are still called `systems`/`subtopics` (topics) and `topics` (subtopics), so older files keep working.
+
+### Upgrading to the join-codes version
+
+Nothing to do. Each course's old shared join code becomes a no-limit, no-expiry code in its codes list, so codes you already handed out keep working.
+
+### Upgrading to the Quiz version (schema 7)
+
+Runs by itself on start: every course gets a Quiz roadmap (Neurologi with its outline and three example questions, the others with one placeholder per topic), and today's SKDI order of each flashcard roadmap is saved as its order, so nothing moves. From now on you can reorder subtopics by hand.
+
 ### Upgrading to the email + SKDI version
 
-Nothing to do on the server. Everyone (you included) is asked for an email address the next time they open CoMed. Topics start without an SKDI level; set them in each topic's edit form or with `"skdi"` in a deck file. Cards you edit in the new editor are saved as HTML; Markdown cards you don't touch stay as they are.
+Nothing to do on the server. Everyone (you included) is asked for an email address the next time they open CoMed. Subtopics start without an SKDI level; set them in each subtopic's edit form or with `"skdi"` in a deck file. Cards you edit in the new editor are saved as HTML; Markdown cards you don't touch stay as they are.
 
 ### Upgrading to the study-rules version
 
@@ -187,13 +218,13 @@ Nothing to do. Course-wide notes, join codes and the other new bits are added wh
 
 ### Upgrading to the "one course per system" version (schema 6)
 
-The old starter course **Kurikulum Koas** is split into **one featured course per system** (Kardiologi, Pulmonologi, Bedah, IKA…), each with its outline as placeholder topics, grouped into subtopics by the old unit headings ("Kegawatan kardiovaskular", "Penyakit kardiovaskular kronik", "Dasar ilmu"…). Everyone who was in Kurikulum Koas is in each new course, and the Kardiologi demo cards, notes and progress move along. Systems that already had their own course with real cards (Neurologi, Obsgin) don't get an empty duplicate: their members are added to the real course instead. Packages, focus and active-course settings that pointed at Kurikulum Koas now point at the new courses. New servers start with one course per system too.
+The old starter course **Kurikulum Koas** is split into **one featured course per system** (Kardiologi, Pulmonologi, Bedah, IKA…), each with its outline as placeholder subtopics, grouped into topics by the old unit headings ("Kegawatan kardiovaskular", "Penyakit kardiovaskular kronik", "Dasar ilmu"…). Everyone who was in Kurikulum Koas is in each new course, and the Kardiologi demo cards, notes and progress move along. Systems that already had their own course with real cards (Neurologi, Obsgin) don't get an empty duplicate: their members are added to the real course instead. Packages, focus and active-course settings that pointed at Kurikulum Koas now point at the new courses. New servers start with one course per system too.
 
 ### Upgrading to the "courses are systems" version
 
 The database upgrades itself on start-up (schema 5). Your cards, progress, notes and members are kept:
-- A subtopic imported from a 3-level Anki deck and flattened into one level (topics named *"Group › Topic"*) becomes **its own course**, with one subtopic per group. On the CoMed server this turns the *Obstetri & Ginekologi* deck inside *Kurikulum Koas* into an **Obstetri & Ginekologi** course with its 10 subtopics (399 cards, everyone's progress intact).
-- Courses and subtopics still wearing the old import icons (🗂️ / 📚) get a fitting emoji (🧠 Neurologi, 🤰 Obsgin, ⚡ Kejang, 🩸 Perdarahan…). Change any of them from the course or subtopic's edit button. Imports now pick an emoji the same way.
+- A topic imported from a 3-level Anki deck and flattened into one level (subtopics named *"Group › Subtopic"*) becomes **its own course**, with one topic per group. On the CoMed server this turns the *Obstetri & Ginekologi* deck inside *Kurikulum Koas* into an **Obstetri & Ginekologi** course with its 10 topics (399 cards, everyone's progress intact).
+- Courses and topics still wearing the old import icons (🗂️ / 📚) get a fitting emoji (🧠 Neurologi, 🤰 Obsgin, ⚡ Kejang, 🩸 Perdarahan…). Change any of them from the course or topic's edit button. Imports now pick an emoji the same way.
 - Course names that were just the file name (*"Neurologi - CoMed"*) lose the " - CoMed" part.
 - Rotations point at the course of the system they used to point at.
 - Session cookies are now stored **hashed** in the database, and deleted data (such as unsent messages) is **overwritten**, not just marked free. Nobody gets logged out.
@@ -246,7 +277,7 @@ If a preview doesn't show up:
 - **Extra** field: shown under the answer. Use it for the mnemonic, the guideline and the page.
 - Keep one fact per card. Lists of 6+ items are better as a cloze, or split into several cards.
 
-**Paste format** (topic → Cards → *Paste many*):
+**Paste format** (subtopic → Cards → *Paste many*):
 
 ```
 Kriteria SIRS? | ≥2 dari: suhu >38/<36°C, HR >90, RR >20, leukosit >12rb/<4rb | definisi
@@ -258,10 +289,10 @@ Category words accepted: `definisi/definition`, `klinis/clinical`, `penunjang/in
 
 ## CoMed deck files (JSON and .comed)
 
-Besides Anki decks, CoMed has its own format that keeps the whole structure: **course (system) → subtopics → roadmap → cards**, with emojis, card categories, and optional notes, guidelines and videos.
+Besides Anki decks, CoMed has its own format that keeps the whole structure: **course (system) → topics → roadmap → cards**, with emojis, card categories, and optional notes, guidelines and videos.
 
 - **Import**: one upload on the Import page takes `.apkg`, `.json` or `.comed`. It works out the type from the file itself and shows a **preview** (what's new, what's updated, missing images) before anything is saved.
-- **Update by re-importing**: give items an `id` and import the edited file again. The same course, subtopics, topics and cards are updated, and everyone's progress is kept. Nothing that's missing from the file is deleted.
+- **Update by re-importing**: give items an `id` and import the edited file again. The same course, topics, subtopics and cards are updated, and everyone's progress is kept. Nothing that's missing from the file is deleted.
 - **Export**: Course → About → *Download JSON* or *Download .comed (with images)*. You get the same format back.
 - **Make decks with AI**: the Import page has a *Copy AI prompt* button. Paste it into ChatGPT or Claude together with your notes and import the JSON it writes.
 - Format reference: [`docs/comed-deck.md`](docs/comed-deck.md); a full example is in [`docs/example-deck.json`](docs/example-deck.json).
@@ -269,9 +300,9 @@ Besides Anki decks, CoMed has its own format that keeps the whole structure: **c
 ## Anki import notes
 
 - Export from Anki with **File → Export → Anki Deck Package (.apkg)**. Either the "legacy" or the new format works.
-- **As a new course** (default): creates a private course. Shared root decks are stripped. If the decks are flat, they become topics in one system; if they're nested, top-level deck → system and subdeck → topic.
-- **Into one of my courses**: top-level deck → system, subdecks → topic, inside a course you can edit. Systems are matched by name (Indonesian or English), so `Cardiology::…` lands in Kardiologi.
-- **Into a system** / **into one topic**: for adding to something that already exists.
+- **As a new course** (default): creates a private course. Shared root decks are stripped. If the decks are flat, they become subtopics in one system; if they're nested, top-level deck → system and subdeck → subtopic.
+- **Into one of my courses**: top-level deck → system, subdecks → subtopic, inside a course you can edit. Systems are matched by name (Indonesian or English), so `Cardiology::…` lands in Kardiologi.
+- **Into a system** / **into one subtopic**: for adding to something that already exists.
 - Imported cards keep their HTML and media. Your Anki review history is **not** imported (progress starts fresh with FSRS).
 - Very large decks (tens of thousands of cards with many images) can take a few minutes. Keep the page open.
 
@@ -334,9 +365,9 @@ API docs are at `/api/docs` while the app is running.
 
 - Course-level editors (invite a friend to co-edit your public course)
 - Study streaks with friends and weekly leagues across courses
-- Case-vignette (MCQ) mode for UKMPPD-style practice, linked to topics
+- Case-vignette (MCQ) mode for UKMPPD-style practice, linked to subtopics
 - Lab reference values and drug-dose quick sheets pinned per system
 - "Make a card from this sentence" while reading notes
 - Optional AI helper (your own API key) that drafts cards from a note for you to approve
-- Export a topic back to .apkg or CSV to share with friends who use Anki
-- OSCE checklists per skill topic
+- Export a subtopic back to .apkg or CSV to share with friends who use Anki
+- OSCE checklists per skill subtopic

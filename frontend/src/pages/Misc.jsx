@@ -487,6 +487,9 @@ function ImportCounts({ p }) {
           <small className={s[k].updated ? 'upd' : ''}>{t('n_updated', { n: s[k].updated })}</small>
         </div>
       ))}
+      {s.questions && (s.questions.new + s.questions.updated) > 0 && (
+        <div><b>{s.questions.new}</b><span>{t('n_questions', { n: '' }).trim()}</span><small className={s.questions.updated ? 'upd' : ''}>{t('n_updated', { n: s.questions.updated })}</small></div>
+      )}
       <div><b>{p.media}</b><span>{t('media_files')}</span></div>
     </div>
   )

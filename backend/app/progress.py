@@ -61,14 +61,9 @@ def _criterion_met(st) -> bool:
 
 
 def order_topics(topics, settings) -> list:
-    """Roadmap order. With the SKDI rule on, topics go 4 → 3A/3B → 2 → 1 → unrated inside each unit
-    (section heading); units keep their order and topics of the same level keep the editor's order."""
-    if not settings.get("skdi_first", True):
-        return list(topics)
-    units: dict[str, int] = {}
-    for t in topics:
-        units.setdefault(t["unit"] or "", len(units))
-    return sorted(topics, key=lambda t: (units[t["unit"] or ""], skdi_rank(t["skdi"]), t["position"], t["id"]))
+    """Roadmap order is the stored order. The SKDI rule decides where a topic lands when it's added or
+    its level changes (and editors can press "Sort by SKDI"), but editors can always move topics by hand."""
+    return list(topics)
 
 
 def system_path(con, user, system_id: int) -> list[dict]:

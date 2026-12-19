@@ -295,6 +295,8 @@ def seed_content(con, owner_id, outline=True, demo=True):
     # Courses are systems: turn the starter curriculum into one featured course per system (units become subtopics).
     from .migrate_v5 import split_curriculum_courses
     made = split_curriculum_courses(con).get(course_id) or []
+    from .quiz_seed import seed_quiz_all
+    seed_quiz_all(con)
     return made[0] if made else course_id
 
 

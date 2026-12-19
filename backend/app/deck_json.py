@@ -181,12 +181,101 @@ def validate(deck: dict) -> dict:
             sub["roadmap"].append(topic)
             n_topics += 1
         out["subtopics"].append(sub)
-    if not out["subtopics"]:
+    out["quiz"] = _quiz(deck.get("quiz"))
+    if not out["subtopics"] and not out["quiz"]:
         raise DeckError("deck_empty", "subtopics")
     if n_cards > MAX_CARDS:
         raise DeckError("deck_too_large", f"{n_cards} cards")
-    out["counts"] = {"subtopics": len(out["subtopics"]), "topics": n_topics, "cards": n_cards}
+    out["counts"] = {"subtopics": len(out["subtopics"]), "topics": n_topics, "cards": n_cards,
+                     "questions": sum(len(s["questions"]) for s in out["quiz"])}
     return out
+
+
+def _quiz(v) -> list:
+    """quiz: [{id, name, emoji, skdi, description, questions: [{id, type: mcq|blank, stem, options, answer, answers,
+    explanation, cards: [card ids], notes: [note titles]}]}]"""
+    out = []
+    for i, qs in enumerate(_list(v, "quiz")):
+        w = f"quiz[{i}]"
+        if not isinstance(qs, dict):
+            raise DeckError("deck_bad_field", w)
+        s = {"id": _s(qs.get("id"), f"{w}.id", 160), "name": _s(qs.get("name") or qs.get("title"), f"{w}.name", 120, True),
+             "emoji": _s(qs.get("emoji") or qs.get("icon"), f"{w}.emoji", 16), "skdi": parse_skdi(qs.get("skdi")),
+             "description": _s(qs.get("description"), f"{w}.description", 2000), "questions": []}
+        for j, q in enumerate(_list(qs.get("questions"), f"{w}.questions")):
+            qw = f"{w}.questions[{j}]"
+            if not isinstance(q, dict):
+                raise DeckError("deck_bad_field", qw)
+            answers = q.get("answers")
+            qtype = (q.get("type") or ("blank" if answers else "mcq")).strip().lower()
+            if qtype not in ("mcq", "blank"):
+                raise DeckError("deck_bad_field", f"{qw}.type")
+            item = {"id": _s(q.get("id"), f"{qw}.id", 160), "type": qtype,
+                    "format": (q.get("format") or "md") if (q.get("format") or "md") in ("md", "html") else "md",
+                    "stem": _s(q.get("stem") or q.get("question") or q.get("vignette"), f"{qw}.stem", MAX_TEXT, True),
+                    "explanation": _s(q.get("explanation") or q.get("pembahasan"), f"{qw}.explanation"),
+                    "cards": [str(x) for x in (q.get("cards") or []) if str(x).strip()][:20],
+                    "notes": [str(x) for x in (q.get("notes") or []) if str(x).strip()][:20]}
+            if qtype == "mcq":
+                opts = [o.get("text") if isinstance(o, dict) else o for o in _list(q.get("options"), f"{qw}.options")]
+                opts = [_s(o, f"{qw}.options", 2000, True) for o in opts][:5]
+                if len(opts) < 2:
+                    raise DeckError("deck_missing_field", f"{qw}.options")
+                ans = q.get("answer")
+                ans = "ABCDE"[ans] if isinstance(ans, int) and 0 <= ans < len(opts) else str(ans or "").strip().upper()[:1]
+                if ans not in "ABCDE"[:len(opts)] or not ans:
+                    raise DeckError("deck_missing_field", f"{qw}.answer")
+                item.update(options=opts, answer=ans)
+            else:
+                if isinstance(answers, str):
+                    answers = [answers]
+                answers = [str(a).strip() for a in (answers or []) if str(a).strip()]
+                if not answers:
+                    raise DeckError("deck_missing_field", f"{qw}.answers")
+                item["answers"] = answers[:20]
+            s["questions"].append(item)
+        out.append(s)
+    return out
+
+
+def _import_quiz(con, cid, quiz, m, stats):
+    import json as _json
+    for spos, s in enumerate(quiz):
+        row = None
+        if s["id"]:
+            row = con.execute("SELECT id FROM quiz_sets WHERE course_id=? AND ext_id=?", (cid, s["id"])).fetchone()
+        if not row:
+            row = con.execute("SELECT id FROM quiz_sets WHERE course_id=? AND lower(name)=lower(?)", (cid, s["name"])).fetchone()
+        if row:
+            set_id = row["id"]
+            con.execute("UPDATE quiz_sets SET name=?, icon=COALESCE(NULLIF(?, ''), icon), skdi=COALESCE(?, skdi), "
+                        "description=CASE WHEN ?!='' THEN ? ELSE description END, ext_id=COALESCE(?, ext_id) WHERE id=?",
+                        (s["name"], s["emoji"], s["skdi"], s["description"], s["description"], s["id"] or None, set_id))
+        else:
+            set_id = con.execute("INSERT INTO quiz_sets(course_id, name, icon, skdi, description, position, ext_id, created_at) VALUES (?,?,?,?,?,?,?,?)",
+                                 (cid, s["name"], s["emoji"], s["skdi"], s["description"],
+                                  next_position(con, "quiz_sets", "course_id=?", (cid,)), s["id"] or _new_id(s["name"]), now())).lastrowid
+        for qpos, q in enumerate(s["questions"]):
+            cards = [r[0] for ext in q["cards"] for r in con.execute(
+                "SELECT k.id FROM cards k JOIN topics t ON t.id=k.topic_id JOIN systems sy ON sy.id=t.system_id "
+                "WHERE sy.course_id=? AND k.ext_id=?", (cid, ext))]
+            notes = [r[0] for title in q["notes"] for r in con.execute("SELECT id FROM notes WHERE course_id=? AND title=? AND private_to IS NULL", (cid, title))]
+            opts = _json.dumps([{"key": "ABCDE"[i], "text": m.rewrite(o)} for i, o in enumerate(q.get("options", []))], ensure_ascii=False)
+            answer = q["answer"] if q["type"] == "mcq" else _json.dumps(q["answers"], ensure_ascii=False)
+            vals = (q["type"], q["format"], m.rewrite(q["stem"]), opts, answer, m.rewrite(q["explanation"]), _json.dumps(cards), _json.dumps(notes))
+            qrow = None
+            if q["id"]:
+                qrow = con.execute("SELECT id FROM questions WHERE set_id=? AND ext_id=?", (set_id, q["id"])).fetchone()
+            if not qrow:
+                qrow = con.execute("SELECT id FROM questions WHERE set_id=? AND stem=?", (set_id, vals[2])).fetchone()
+            if qrow:
+                con.execute("UPDATE questions SET type=?, format=?, stem=?, options=?, answer=?, explanation=?, card_ids=?, note_ids=?, "
+                            "position=?, updated_at=? WHERE id=?", (*vals, qpos, now(), qrow["id"]))
+                stats["questions"]["updated"] += 1
+            else:
+                con.execute("INSERT INTO questions(set_id, type, format, stem, options, answer, explanation, card_ids, note_ids, position, ext_id, created_at, updated_at) "
+                            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", (set_id, *vals, qpos, q["id"] or _new_id("q"), now(), now()))
+                stats["questions"]["new"] += 1
 
 
 def _notes(v, where):
@@ -282,11 +371,11 @@ def import_deck(con, user, deck: dict, media: dict | None = None, mode: str = "c
         course = None
         if mode == "into":
             course = get_course(con, course_id) if course_id else None
-            if not course or not can_edit(user, course):
+            if not course or not can_edit(con, user, course):
                 raise DeckError("course_not_editable")
         elif c["id"]:
             for row in con.execute("SELECT * FROM courses WHERE ext_id=? ORDER BY (owner_id=?) DESC, id", (c["id"], user["id"])):
-                if can_edit(user, row):
+                if can_edit(con, user, row):
                     course = row
                     break
         course_new = course is None
@@ -316,6 +405,9 @@ def import_deck(con, user, deck: dict, media: dict | None = None, mode: str = "c
                 _materials(con, sid, tid, tp, m)
                 for kpos, card in enumerate(tp["cards"]):
                     _upsert_card(con, cid, tid, card, kpos, m, stats)
+        stats.setdefault("questions", {"new": 0, "updated": 0})
+        if d.get("quiz"):
+            _import_quiz(con, cid, d["quiz"], m, stats)
         if m.missing:
             warnings.append({"code": "deck_media_missing", "detail": ", ".join(sorted(m.missing)[:10])})
         result = {"course_id": None if dry_run and course_new else cid, "course_new": course_new,
@@ -438,14 +530,14 @@ def _materials(con, sid, tid, item, m, course_id=None):
     key = tid if tid else sid if sid else course_id
     for n in item["notes"]:
         body = m.rewrite(n["body"])
-        row = con.execute(f"SELECT id FROM notes WHERE {scope} AND kind=?", (key, n["kind"])).fetchone()
+        row = con.execute(f"SELECT id FROM notes WHERE {scope} AND kind=? AND private_to IS NULL", (key, n["kind"])).fetchone()
         if row:
             con.execute("UPDATE notes SET title=?, body=?, updated_at=? WHERE id=?", (n["title"], body, now(), row["id"]))
         else:
             con.execute("INSERT INTO notes(course_id, system_id, topic_id, kind, title, body, updated_at) VALUES (?,?,?,?,?,?,?)",
                         (course_id, sid, tid, n["kind"], n["title"], body, now()))
     for r in item["resources"]:
-        row = con.execute(f"SELECT id FROM resources WHERE {scope} AND (url=? AND ?!='' OR title=?)",
+        row = con.execute(f"SELECT id FROM resources WHERE {scope} AND private_to IS NULL AND (url=? AND ?!='' OR title=?)",
                           (key, r["url"], r["url"], r["title"])).fetchone()
         vals = (r["kind"], r["title"], r["organization"], r["year"], r["url"], r["description"])
         if row:
@@ -456,7 +548,7 @@ def _materials(con, sid, tid, item, m, course_id=None):
     for v in item["videos"]:
         from .routers.content import parse_youtube
         vid, lst, start = parse_youtube(v["url"])
-        row = con.execute(f"SELECT id FROM videos WHERE {scope} AND url=?", (key, v["url"])).fetchone()
+        row = con.execute(f"SELECT id FROM videos WHERE {scope} AND url=? AND private_to IS NULL", (key, v["url"])).fetchone()
         if row:
             con.execute("UPDATE videos SET title=?, description=? WHERE id=?", (v["title"], v["description"], row["id"]))
         else:
@@ -488,10 +580,10 @@ def export_course(con, course_id: int) -> tuple[dict, set]:
         scope, key = ("topic_id=?", tid) if tid else ("system_id=? AND topic_id IS NULL", sid) if sid else \
             ("course_id=? AND system_id IS NULL", course_id)
         notes = [{"kind": n["kind"], "title": n["title"] or "", "body": track(n["body"])}
-                 for n in con.execute(f"SELECT * FROM notes WHERE {scope} ORDER BY id", (key,))]
+                 for n in con.execute(f"SELECT * FROM notes WHERE {scope} AND private_to IS NULL ORDER BY id", (key,))]
         res = [{k: r[k] for k in ("kind", "title", "organization", "year", "url", "description") if r[k] not in (None, "")}
-               for r in con.execute(f"SELECT * FROM resources WHERE {scope} ORDER BY position, id", (key,))]
-        vids = [{k: v[k] for k in ("title", "url", "description") if v[k]} for v in con.execute(f"SELECT * FROM videos WHERE {scope} ORDER BY position, id", (key,))]
+               for r in con.execute(f"SELECT * FROM resources WHERE {scope} AND private_to IS NULL ORDER BY position, id", (key,))]
+        vids = [{k: v[k] for k in ("title", "url", "description") if v[k]} for v in con.execute(f"SELECT * FROM videos WHERE {scope} AND private_to IS NULL ORDER BY position, id", (key,))]
         out = {}
         if notes:
             out["notes"] = notes
@@ -542,6 +634,34 @@ def export_course(con, course_id: int) -> tuple[dict, set]:
                 tp["cards"].append(card)
             sub["roadmap"].append(tp)
         deck["subtopics"].append(sub)
+    import json as _json
+    quiz = []
+    for s in con.execute("SELECT * FROM quiz_sets WHERE course_id=? ORDER BY position, id", (course_id,)).fetchall():
+        sx = {"id": _ensure_ext(con, "quiz_sets", s, s["name"]), "name": s["name"], "emoji": s["icon"] or ""}
+        if s["skdi"]:
+            sx["skdi"] = s["skdi"]
+        if s["description"]:
+            sx["description"] = s["description"]
+        sx["questions"] = []
+        for q in con.execute("SELECT * FROM questions WHERE set_id=? ORDER BY position, id", (s["id"],)).fetchall():
+            qx = {"id": _ensure_ext(con, "questions", q, "q"), "type": q["type"], "format": q["format"], "stem": track(q["stem"])}
+            if q["type"] == "mcq":
+                qx["options"] = [track(o["text"]) for o in _json.loads(q["options"] or "[]")]
+                qx["answer"] = q["answer"]
+            else:
+                qx["answers"] = _json.loads(q["answer"] or "[]")
+            if q["explanation"]:
+                qx["explanation"] = track(q["explanation"])
+            cards = [r[0] for cid_ in _json.loads(q["card_ids"] or "[]") for r in con.execute("SELECT ext_id FROM cards WHERE id=? AND ext_id IS NOT NULL", (cid_,))]
+            notes = [r[0] for nid in _json.loads(q["note_ids"] or "[]") for r in con.execute("SELECT title FROM notes WHERE id=?", (nid,))]
+            if cards:
+                qx["cards"] = cards
+            if notes:
+                qx["notes"] = notes
+            sx["questions"].append(qx)
+        quiz.append(sx)
+    if quiz:
+        deck["quiz"] = quiz
     return deck, media
 
 

@@ -13,7 +13,7 @@ from ..db import get_db, now, rows_to_list
 import secrets
 
 from ..perms import (
-    JOIN_POLICIES, VISIBILITIES, can_edit, can_view, enroll, get_course, is_listed, is_member, join_policy, require_edit,
+    JOIN_POLICIES, VISIBILITIES, can_copy, can_edit, can_view, is_course_manager, perms_dict, enroll, get_course, is_listed, is_member, join_policy, require_edit,
     require_view,
 )
 from ..scheduler import MATURE_STABILITY
@@ -33,26 +33,32 @@ SELECT c.*, u.display_name AS owner_name, u.username AS owner_username, u.is_adm
   (SELECT COUNT(*) FROM course_members m WHERE m.course_id=c.id) AS members_count,
   (SELECT COUNT(*) FROM card_progress p JOIN cards k ON k.id=p.card_id JOIN topics t ON t.id=k.topic_id
      JOIN systems s ON s.id=t.system_id WHERE s.course_id=c.id AND p.user_id=:uid AND p.state!='new') AS my_learned,
-  me.joined_at AS joined_at, COALESCE(me.share_progress, 0) AS share_progress
+  me.joined_at AS joined_at, COALESCE(me.share_progress, 0) AS share_progress,
+  (SELECT COUNT(*) FROM course_join_codes j WHERE j.course_id=c.id AND j.revoked=0
+     AND (j.max_uses IS NULL OR j.uses < j.max_uses) AND (j.expires_at IS NULL OR j.expires_at > CAST(strftime('%s','now') AS INTEGER))) AS join_codes_active
 FROM courses c
 LEFT JOIN users u ON u.id=c.owner_id
 LEFT JOIN course_members me ON me.course_id=c.id AND me.user_id=:uid
 """
 
 
-def _view(user, row, active_id=None) -> dict:
+def _view(con, user, row, active_id=None) -> dict:
     d = dict(row)
     d["is_owner"] = row["owner_id"] == user["id"]
     d["joined"] = row["joined_at"] is not None
     d["share_progress"] = bool(row["share_progress"])
-    d["can_edit"] = can_edit(user, row)
+    d["perms"] = perms_dict(con, user, row)
+    d["can_edit"] = d["perms"]["cards"]
+    d["can_manage_perms"] = is_course_manager(user, row)
     d["join_policy"] = join_policy(row)
     d["can_manage_joining"] = _can_manage(user, row)
+    d["can_copy"] = d["perms"]["copy"]
+    d.pop("join_code", None)
     if not d["can_manage_joining"]:
-        d.pop("join_code", None)
+        d.pop("join_codes_active", None)
     # Listed but needs a code / is closed, and this person isn't in it yet.
     d["locked"] = d["join_policy"] != "open" and not d["joined"] and not d["is_owner"] and not user["is_admin"] \
-        and not (row["visibility"] == "featured" and user["can_edit"])
+        and not any(d["perms"].values())
     d["active"] = active_id == row["id"]
     d["owner_name"] = row["owner_name"] or "—"
     return d
@@ -63,11 +69,6 @@ def _can_manage(user, course) -> bool:
     if course["visibility"] == "featured":
         return bool(user["is_admin"])
     return bool(user["is_admin"] or course["owner_id"] == user["id"])
-
-
-def _new_code() -> str:
-    alphabet = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"  # no 0/O or 1/I/L
-    return "".join(secrets.choice(alphabet) for _ in range(6))
 
 
 def _active(con, user):
@@ -103,7 +104,7 @@ def my_courses(user=Depends(get_current_user), con=Depends(get_db, scope="functi
     active = _active(con, user)
     rows = _fetch(con, user, "me.user_id IS NOT NULL", {},
                   "CASE c.visibility WHEN 'featured' THEN 0 ELSE 1 END, CASE c.visibility WHEN 'featured' THEN c.position END, me.joined_at, c.id")
-    return [_view(user, r, active) for r in rows]
+    return [_view(con, user, r, active) for r in rows]
 
 
 @router.get("/courses/discover")
@@ -114,8 +115,8 @@ def discover(q: str = "", user=Depends(get_current_user), con=Depends(get_db, sc
     featured = _fetch(con, user, "c.visibility='featured'" + search, {"q": like})
     community = _fetch(con, user, "c.visibility='public'" + search, {"q": like},
                        "members_count DESC, c.updated_at DESC")
-    return {"featured": [_view(user, r, active) for r in featured],
-            "community": [_view(user, r, active) for r in community]}
+    return {"featured": [_view(con, user, r, active) for r in featured],
+            "community": [_view(con, user, r, active) for r in community]}
 
 
 @router.post("/courses")
@@ -141,21 +142,24 @@ def get_course_detail(course_id: int, user=Depends(get_current_user), con=Depend
             raise HTTPException(404, "not_found")
         # Code-only or closed: show the listing so people can ask for the code, nothing more.
         row = _fetch(con, user, "c.id=:cid", {"cid": course_id})[0]
-        d = _view(user, row, _active(con, user))
+        d = _view(con, user, row, _active(con, user))
         d["systems"] = []
         return d
     from .content import list_systems
     row = _fetch(con, user, "c.id=:cid", {"cid": course_id})[0]
-    d = _view(user, row, _active(con, user))
+    d = _view(con, user, row, _active(con, user))
     d["systems"] = list_systems(course_id=course_id, all=False, user=user, con=con)
-    d["materials"] = {k: con.execute(f"SELECT COUNT(*) FROM {table} WHERE course_id=?", (course_id,)).fetchone()[0]
+    d["materials"] = {k: con.execute(f"SELECT COUNT(*) FROM {table} WHERE course_id=? AND (private_to IS NULL OR private_to=?)",
+                                     (course_id, user["id"])).fetchone()[0]
                       for k, table in (("notes", "notes"), ("guidelines", "resources"), ("videos", "videos"))}
     return d
 
 
 @router.patch("/courses/{course_id}")
 def update_course(course_id: int, data: CourseIn, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
-    c = require_edit(con, user, course_id)
+    c = require_view(con, user, course_id)
+    if not is_course_manager(user, c):
+        raise HTTPException(403, "forbidden")
     for f in ("title", "description", "icon", "color"):
         v = getattr(data, f)
         if v is not None:
@@ -181,10 +185,13 @@ def update_course(course_id: int, data: CourseIn, user=Depends(get_current_user)
         policy = data.join_policy if data.join_policy is not None else join_policy(c)
         if policy not in JOIN_POLICIES:
             raise HTTPException(400, "invalid_join_policy")
-        code = c["join_code"]
-        if policy == "code" and (not code or data.new_join_code):
-            code = _new_code()
-        con.execute("UPDATE courses SET join_policy=?, join_code=? WHERE id=?", (policy, code, course_id))
+        con.execute("UPDATE courses SET join_policy=? WHERE id=?", (policy, course_id))
+        if policy == "code" and data.new_join_code:
+            # Old shared (unlimited) codes stop working; a new one takes their place.
+            con.execute("UPDATE course_join_codes SET revoked=1 WHERE course_id=? AND max_uses IS NULL", (course_id,))
+            _create_codes(con, course_id, user["id"], max_uses=None, expires_days=None)
+        elif policy == "code" and not _active_codes(con, course_id):
+            _create_codes(con, course_id, user["id"], max_uses=None, expires_days=None)
     if data.auto_enroll is not None:
         if not user["is_admin"]:
             raise HTTPException(403, "forbidden")
@@ -219,13 +226,144 @@ def join(course_id: int, data: JoinIn | None = None, user=Depends(get_current_us
         policy = join_policy(c)
         if policy == "closed":
             raise HTTPException(403, "join_closed")
-        given = ((data.code if data else None) or "").strip().upper().replace(" ", "")
+        given = _norm_code(data.code if data else None)
         if not given:
             raise HTTPException(403, "join_code_required")
-        if not c["join_code"] or not secrets.compare_digest(given, c["join_code"].upper()):
-            raise HTTPException(403, "join_code_wrong")
+        _redeem(con, user, _find_code(con, given, course_id))
     enroll(con, user["id"], course_id, share=user_settings(user).get("share_progress_default"))
     return {"ok": True}
+
+
+# ------------------------------------------------------------------ join codes
+CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"  # no 0/O or 1/I/L
+
+
+class CodesIn(BaseModel):
+    note: str = ""
+    max_uses: int | None = 1      # None or 0 = no limit
+    expires_days: int | None = 7  # None or 0 = never
+    count: int = 1                # make several at once (e.g. one single-use code per student)
+
+
+def _norm_code(code) -> str:
+    return "".join(ch for ch in (code or "").upper() if ch.isalnum())
+
+
+def _active_codes(con, course_id) -> int:
+    return con.execute(
+        "SELECT COUNT(*) FROM course_join_codes WHERE course_id=? AND revoked=0 AND (max_uses IS NULL OR uses<max_uses) "
+        "AND (expires_at IS NULL OR expires_at>?)", (course_id, now())).fetchone()[0]
+
+
+def _create_codes(con, course_id, user_id, max_uses=1, expires_days=7, note="", count=1) -> list[str]:
+    max_uses = None if not max_uses else max(1, min(1000, int(max_uses)))
+    expires = now() + int(expires_days) * 86400 if expires_days else None
+    made = []
+    for _ in range(max(1, min(50, int(count or 1)))):
+        for _try in range(20):
+            raw = "".join(secrets.choice(CODE_ALPHABET) for _ in range(8))
+            code = f"{raw[:4]}-{raw[4:]}"
+            if not con.execute("SELECT 1 FROM course_join_codes WHERE REPLACE(code,'-','')=?", (raw,)).fetchone():
+                break
+        con.execute("INSERT INTO course_join_codes(course_id, code, note, created_by, created_at, expires_at, max_uses) "
+                    "VALUES (?,?,?,?,?,?,?)", (course_id, code, (note or "").strip()[:80], user_id, now(), expires, max_uses))
+        made.append(code)
+    return made
+
+
+def _find_code(con, given, course_id=None):
+    row = con.execute("SELECT * FROM course_join_codes WHERE REPLACE(code,'-','')=?", (given,)).fetchone()
+    if not row or (course_id is not None and row["course_id"] != course_id):
+        raise HTTPException(403, "join_code_wrong")
+    return row
+
+
+def _redeem(con, user, code):
+    """Uses up one go of a join code (once per person), or says why it can't be used."""
+    if con.execute("SELECT 1 FROM course_code_redemptions WHERE code_id=? AND user_id=?", (code["id"], user["id"])).fetchone():
+        return  # rejoining with the same code doesn't use it up again
+    if code["revoked"]:
+        raise HTTPException(403, "join_code_wrong")
+    if code["expires_at"] and code["expires_at"] < now():
+        raise HTTPException(403, "join_code_expired")
+    cur = con.execute("UPDATE course_join_codes SET uses=uses+1 WHERE id=? AND revoked=0 AND (max_uses IS NULL OR uses<max_uses)",
+                      (code["id"],))
+    if not cur.rowcount:
+        raise HTTPException(403, "join_code_used")
+    con.execute("INSERT OR IGNORE INTO course_code_redemptions(code_id, user_id, redeemed_at) VALUES (?,?,?)",
+                (code["id"], user["id"], now()))
+
+
+def _code_status(r, t):
+    if r["revoked"]:
+        return "revoked"
+    if r["max_uses"] is not None and r["uses"] >= r["max_uses"]:
+        return "used"
+    if r["expires_at"] and r["expires_at"] < t:
+        return "expired"
+    return "active"
+
+
+def _manageable(con, user, course_id):
+    """Join codes: whoever runs the course, or anyone granted "members"."""
+    c = get_course(con, course_id)
+    if not (_can_manage(user, c) or can_edit(con, user, c, "members")):
+        raise HTTPException(403, "forbidden")
+    return c
+
+
+@router.get("/courses/{course_id}/join-codes")
+def list_join_codes(course_id: int, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
+    _manageable(con, user, course_id)
+    rows = rows_to_list(con.execute(
+        "SELECT j.*, u.display_name AS created_by_name FROM course_join_codes j LEFT JOIN users u ON u.id=j.created_by "
+        "WHERE j.course_id=? ORDER BY j.id DESC LIMIT 300", (course_id,)))
+    t = now()
+    for r in rows:
+        r["used_by"] = [x[0] for x in con.execute(
+            "SELECT COALESCE(u.display_name, u.username) FROM course_code_redemptions r JOIN users u ON u.id=r.user_id "
+            "WHERE r.code_id=? ORDER BY r.redeemed_at", (r["id"],))]
+        r["status"] = _code_status(r, t)
+    return rows
+
+
+@router.post("/courses/{course_id}/join-codes")
+def create_join_codes(course_id: int, data: CodesIn, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
+    c = _manageable(con, user, course_id)
+    codes = _create_codes(con, course_id, user["id"], data.max_uses, data.expires_days, data.note, data.count)
+    if join_policy(c) != "code" and c["visibility"] != "private":
+        # Making codes means you want people to join with them.
+        con.execute("UPDATE courses SET join_policy='code' WHERE id=?", (course_id,))
+    return {"codes": codes}
+
+
+@router.delete("/join-codes/{code_id}")
+def revoke_join_code(code_id: int, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
+    row = con.execute("SELECT * FROM course_join_codes WHERE id=?", (code_id,)).fetchone()
+    if not row:
+        raise HTTPException(404, "not_found")
+    _manageable(con, user, row["course_id"])
+    if row["uses"] == 0:
+        con.execute("DELETE FROM course_join_codes WHERE id=?", (code_id,))
+    else:
+        con.execute("UPDATE course_join_codes SET revoked=1 WHERE id=?", (code_id,))
+    return {"ok": True}
+
+
+@router.post("/join-by-code")
+def join_by_code(data: JoinIn, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
+    """Join whichever course a code belongs to, without finding the course first."""
+    given = _norm_code(data.code)
+    if not given:
+        raise HTTPException(400, "join_code_required")
+    code = _find_code(con, given)
+    c = get_course(con, code["course_id"])
+    if not is_member(con, user, c["id"]):
+        if c["visibility"] == "private" or join_policy(c) == "closed":
+            raise HTTPException(403, "join_code_wrong")
+        _redeem(con, user, code)
+        enroll(con, user["id"], c["id"], share=user_settings(user).get("share_progress_default"))
+    return {"ok": True, "course": {"id": c["id"], "title": c["title"], "icon": c["icon"]}}
 
 
 @router.get("/courses/{course_id}/materials")
@@ -239,10 +377,12 @@ def course_materials(course_id: int, user=Depends(get_current_user), con=Depends
 
     def q(table, cols, pos=""):
         return rows_to_list(con.execute(
-            f"SELECT {cols}, {sel} FROM {table} x LEFT JOIN {joins} WHERE x.course_id=? " + order.format(pos=pos), (course_id,)))
+            f"SELECT {cols}, {sel} FROM {table} x LEFT JOIN {joins} WHERE x.course_id=? AND (x.private_to IS NULL OR x.private_to=?) "
+            + order.format(pos=pos), (course_id, user["id"])))
     return {
-        "can_edit": can_edit(user, c),
-        "notes": q("notes", "x.id, x.kind, x.title, x.updated_at, LENGTH(x.body) AS length, x.system_id, x.topic_id"),
+        "can_edit": can_edit(con, user, c),
+        "perms": perms_dict(con, user, c),
+        "notes": q("notes", "x.id, x.kind, x.title, x.updated_at, LENGTH(x.body) AS length, x.file_orig, x.private_to, x.system_id, x.topic_id"),
         "resources": q("resources", "x.*", "x.position,"),
         "videos": q("videos", "x.*", "x.position,"),
     }
@@ -282,6 +422,8 @@ def activate(course_id: int, user=Depends(get_current_user), con=Depends(get_db,
 @router.post("/courses/{course_id}/copy")
 def copy_course(course_id: int, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     src = require_view(con, user, course_id)
+    if not can_copy(con, user, src):
+        raise HTTPException(403, "forbidden")
     t = now()
     suffix = " (salinan)" if user["lang"] == "id" else " (copy)"
     new_id = con.execute(
@@ -322,9 +464,10 @@ def _copy_attachments(con, src_sid, src_tid, sid, tid, t, src_course=None, cours
         cond, args = "course_id=? AND system_id IS NULL", (src_course,)
     else:
         cond, args = ("system_id=? AND topic_id IS NULL", (src_sid,)) if src_tid is None else ("topic_id=?", (src_tid,))
+    cond += " AND private_to IS NULL"  # personal items stay with their owner
     for n in con.execute(f"SELECT * FROM notes WHERE {cond}", args).fetchall():
-        nid = con.execute("INSERT INTO notes(course_id, system_id, topic_id, kind, title, body, updated_at) VALUES (?,?,?,?,?,?,?)",
-                          (course, sid, tid, n["kind"], n["title"], n["body"], t)).lastrowid
+        nid = con.execute("INSERT INTO notes(course_id, system_id, topic_id, kind, title, body, updated_at, file_name, file_orig) VALUES (?,?,?,?,?,?,?,?,?)",
+                          (course, sid, tid, n["kind"], n["title"], n["body"], t, n["file_name"], n["file_orig"])).lastrowid
         index_item(con, "note", nid, n["title"] or "", strip_markdown(n["body"]))
     for r in con.execute(f"SELECT * FROM resources WHERE {cond}", args).fetchall():
         rid = con.execute(
@@ -360,7 +503,7 @@ def leaderboard(course_id: int, period: str = "week", sort: str = "xp", user=Dep
     settings = user_settings(user)
     since = _week_start_ts(settings) if period == "week" else 0
     members = con.execute(
-        "SELECT m.user_id, m.share_progress, u.display_name, u.username, u.avatar FROM course_members m JOIN users u ON u.id=m.user_id "
+        "SELECT m.user_id, m.share_progress, u.display_name, u.username, u.avatar, u.stage FROM course_members m JOIN users u ON u.id=m.user_id "
         "WHERE m.course_id=?", (course_id,)).fetchall()
     visible = [m for m in members if m["share_progress"] or m["user_id"] == user["id"]]
     ids = [m["user_id"] for m in visible]
@@ -406,7 +549,7 @@ def leaderboard(course_id: int, period: str = "week", sort: str = "xp", user=Dep
         x, answers = xp.get(uid, (0, 0))
         learned, mature = prog.get(uid, (0, 0))
         rows.append({
-            "user_id": uid, "name": m["display_name"] or m["username"], "avatar": m["avatar"], "xp": int(x), "answers": answers,
+            "user_id": uid, "name": m["display_name"] or m["username"], "avatar": m["avatar"], "stage": m["stage"], "xp": int(x), "answers": answers,
             "learned": int(learned), "mature": int(mature), "streak": streak(days[uid]), "seconds": int(secs.get(uid, 0)),
             "is_me": uid == user["id"], "shared": bool(m["share_progress"]),
         })
@@ -424,3 +567,176 @@ def leaderboard(course_id: int, period: str = "week", sort: str = "xp", user=Dep
     me = next((r for r in rows if r["is_me"]), None)
     return {"enabled": True, "period": period, "sort": "time" if sort == "time" else "xp", "rows": rows, "me": me, "members": len(members),
             "shared": sum(1 for m in members if m["share_progress"]), "total_cards": total_cards}
+
+
+# ------------------------------------------------------------------ members (admins add or remove people)
+def _require_member_admin(con, user, course_id):
+    c = get_course(con, course_id)
+    if not can_edit(con, user, c, "members"):
+        raise HTTPException(403, "forbidden")
+    return c
+
+
+class MembersIn(BaseModel):
+    user_ids: list[int]
+
+
+@router.get("/courses/{course_id}/members")
+def list_members(course_id: int, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
+    c = _require_member_admin(con, user, course_id)
+    rows = rows_to_list(con.execute(
+        "SELECT u.id, u.username, COALESCE(u.display_name, u.username) AS display_name, u.avatar, u.stage, m.joined_at "
+        "FROM course_members m JOIN users u ON u.id=m.user_id WHERE m.course_id=? ORDER BY lower(COALESCE(u.display_name, u.username))",
+        (course_id,)))
+    for r in rows:
+        r["is_owner"] = r["id"] == c["owner_id"]
+    return rows
+
+
+@router.post("/courses/{course_id}/members")
+def add_members(course_id: int, data: MembersIn, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
+    _require_member_admin(con, user, course_id)
+    added = 0
+    for uid in data.user_ids[:500]:
+        u = con.execute("SELECT id, settings FROM users WHERE id=?", (uid,)).fetchone()
+        if not u or is_member(con, {"id": uid}, course_id):
+            continue
+        enroll(con, uid, course_id, share=user_settings(u).get("share_progress_default"))
+        added += 1
+    return {"added": added}
+
+
+@router.delete("/courses/{course_id}/members/{uid}")
+def remove_member(course_id: int, uid: int, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
+    c = _require_member_admin(con, user, course_id)
+    if uid == c["owner_id"]:
+        raise HTTPException(400, "owner_cannot_leave")
+    con.execute("DELETE FROM course_members WHERE user_id=? AND course_id=?", (uid, course_id))
+    return {"ok": True}
+
+
+# ------------------------------------------------------------------ leaderboard at a glance (course header + Learn tab)
+@router.get("/courses/{course_id}/board-glance")
+def board_glance(course_id: int, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
+    """Your weekly rank, the top 3, and which topic other members are studying (faces on the Learn tab)."""
+    lb = leaderboard(course_id, "week", "xp", user, con)
+    if not lb.get("enabled"):
+        return {"enabled": False}
+    ranked = [r for r in lb["rows"] if r.get("rank")]
+    top = [{k: r[k] for k in ("user_id", "name", "avatar", "stage", "xp", "rank", "is_me")} for r in ranked[:3] if r["xp"] > 0]
+    me = lb["me"]
+    # Where people are: the topic of each sharing member's latest study in this course (last 14 days).
+    from .social import _block_sets, _relations
+    i_blocked, blocked_me = _block_sets(con, user["id"])
+    rels = _relations(con, user["id"])
+    rows = con.execute(
+        "SELECT l.user_id, s.id AS system_id, MAX(l.reviewed_at) AS at FROM review_log l "
+        "JOIN cards c ON c.id=l.card_id JOIN topics t ON t.id=c.topic_id JOIN systems s ON s.id=t.system_id "
+        "JOIN course_members m ON m.user_id=l.user_id AND m.course_id=s.course_id AND m.share_progress=1 "
+        "WHERE s.course_id=? AND l.reviewed_at>? AND l.user_id!=? GROUP BY l.user_id, s.id",
+        (course_id, now() - 14 * 86400, user["id"])).fetchall()
+    latest: dict[int, tuple] = {}
+    for r in rows:
+        if r["user_id"] in i_blocked or r["user_id"] in blocked_me:
+            continue
+        if r["user_id"] not in latest or r["at"] > latest[r["user_id"]][1]:
+            latest[r["user_id"]] = (r["system_id"], r["at"])
+    where: dict[str, list] = {}
+    if latest:
+        users = {u["id"]: u for u in con.execute(
+            f"SELECT id, display_name, username, avatar FROM users WHERE id IN ({','.join('?' * len(latest))})", tuple(latest))}
+        for uid, (sid, at) in sorted(latest.items(), key=lambda x: (rels.get(x[0]) != "friend", -x[1][1])):
+            u = users.get(uid)
+            if u:
+                where.setdefault(str(sid), []).append({"id": uid, "display_name": u["display_name"] or u["username"], "avatar": u["avatar"],
+                                                       "friend": rels.get(uid) == "friend"})
+    return {"enabled": True, "rank": me["rank"] if me else None, "xp": me["xp"] if me else 0, "shared": bool(me and me["shared"]),
+            "ranked": len(ranked), "top": top, "where": where}
+
+
+@router.get("/courses/{course_id}/member-candidates")
+def member_candidates(course_id: int, q: str = "", user=Depends(get_current_user), con=Depends(get_db, scope="function")):
+    """People who could be added to the course (for anyone allowed to manage members)."""
+    _require_member_admin(con, user, course_id)
+    like = f"%{q.strip().lower()}%"
+    return rows_to_list(con.execute(
+        "SELECT id, username, COALESCE(display_name, username) AS display_name, avatar, stage FROM users "
+        "WHERE id NOT IN (SELECT user_id FROM course_members WHERE course_id=?) "
+        "AND (lower(username) LIKE ? OR lower(COALESCE(display_name,'')) LIKE ? OR lower(COALESCE(email,'')) LIKE ?) "
+        "ORDER BY lower(COALESCE(display_name, username)) LIMIT 200", (course_id, like, like, like)))
+
+
+# ------------------------------------------------------------------ permissions panel
+from ..perms import GROUPS, PERMS, SUBJECT_TYPES  # noqa: E402
+
+
+class GrantIn(BaseModel):
+    perm: str
+    subject_type: str
+    subject: str
+
+
+class GrantsIn(BaseModel):
+    grants: list[GrantIn]
+
+
+def _perm_manager(con, user, course_id):
+    c = get_course(con, course_id)
+    if not is_course_manager(user, c):
+        raise HTTPException(403, "forbidden")
+    return c
+
+
+def _grants_out(con, course_id):
+    rows = rows_to_list(con.execute("SELECT id, perm, subject_type, subject FROM course_grants WHERE course_id=? ORDER BY id", (course_id,)))
+    uids = [int(r["subject"]) for r in rows if r["subject_type"] == "user" and r["subject"].isdigit()]
+    names = {}
+    if uids:
+        for u in con.execute(f"SELECT id, username, COALESCE(display_name, username) AS name, avatar, stage FROM users WHERE id IN ({','.join('?' * len(uids))})", uids):
+            names[str(u["id"])] = dict(u)
+    for r in rows:
+        if r["subject_type"] == "user":
+            r["user"] = names.get(r["subject"])
+    return [r for r in rows if r["subject_type"] != "user" or r.get("user")]
+
+
+@router.get("/courses/{course_id}/permissions")
+def get_permissions(course_id: int, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
+    c = _perm_manager(con, user, course_id)
+    from ..common import stage_tags
+    return {"perms": list(PERMS), "groups": list(GROUPS), "stages": stage_tags(con), "grants": _grants_out(con, course_id),
+            "owner": c["owner_id"], "featured": c["visibility"] == "featured"}
+
+
+@router.put("/courses/{course_id}/permissions")
+def set_permissions(course_id: int, data: GrantsIn, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
+    """Replace the whole list of grants for this course."""
+    _perm_manager(con, user, course_id)
+    stages = {r[0] for r in con.execute("SELECT key FROM stage_tags")}
+    clean = set()
+    for g in data.grants[:500]:
+        if g.perm not in PERMS or g.subject_type not in SUBJECT_TYPES:
+            raise HTTPException(400, "invalid_grant")
+        if g.subject_type == "group" and g.subject not in GROUPS:
+            raise HTTPException(400, "invalid_grant")
+        if g.subject_type == "stage" and g.subject not in stages:
+            raise HTTPException(400, "invalid_grant")
+        if g.subject_type == "user" and not (g.subject.isdigit() and con.execute("SELECT 1 FROM users WHERE id=?", (int(g.subject),)).fetchone()):
+            raise HTTPException(400, "invalid_grant")
+        clean.add((g.perm, g.subject_type, g.subject))
+    con.execute("DELETE FROM course_grants WHERE course_id=?", (course_id,))
+    for perm, st, sub in sorted(clean):
+        con.execute("INSERT INTO course_grants(course_id, perm, subject_type, subject, created_at) VALUES (?,?,?,?,?)",
+                    (course_id, perm, st, sub, now()))
+    return {"grants": _grants_out(con, course_id)}
+
+
+@router.get("/courses/{course_id}/grant-people")
+def grant_people(course_id: int, q: str = "", user=Depends(get_current_user), con=Depends(get_db, scope="function")):
+    """Anyone on the server, to give a permission to (managers only)."""
+    _perm_manager(con, user, course_id)
+    like = f"%{q.strip().lower()}%"
+    return rows_to_list(con.execute(
+        "SELECT id, username, COALESCE(display_name, username) AS display_name, avatar, stage FROM users "
+        "WHERE lower(username) LIKE ? OR lower(COALESCE(display_name,'')) LIKE ? ORDER BY lower(COALESCE(display_name, username)) LIMIT 50",
+        (like, like)))

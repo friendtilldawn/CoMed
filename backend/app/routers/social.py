@@ -111,7 +111,7 @@ def person(con, viewer, u, rel) -> dict:
         "id": u["id"], "username": u["username"], "display_name": u["display_name"] or u["username"],
         "avatar": u["avatar"], "banner": u["banner"], "banner_color": u["banner_color"] or "teal",
         "bio": u["bio"] or "", "relation": rel, "presence": presence(con, viewer, u, rel),
-        "is_admin": bool(u["is_admin"]),
+        "is_admin": bool(u["is_admin"]), "stage": u["stage"],
     }
 
 
@@ -618,7 +618,7 @@ def path_peers(con, viewer, course_id: int, topic_ids: list[int]) -> dict:
             continue
         rel = rels.get(uid, "none")
         out.setdefault(tid, []).append({
-            "id": uid, "display_name": u["display_name"] or u["username"], "avatar": u["avatar"],
+            "id": uid, "display_name": u["display_name"] or u["username"], "avatar": u["avatar"], "stage": u["stage"],
             "friend": rel == "friend", "since": first_at, "status": presence(con, viewer, u, rel)["status"],
         })
     for tid in out:  # friends first, then whoever got there most recently

@@ -82,6 +82,27 @@ A longer example with notes, a guideline, a video, an HTML card and an image is 
 
 **videos[]**: `{ "title", "url", "description" }`. YouTube links play inside CoMed.
 
+## Quiz (optional)
+
+`quiz` is a list of quiz topics for the course's Quiz tab:
+
+```json
+"quiz": [
+  { "id": "q-stroke", "name": "Stroke & TIA", "emoji": "⚡", "skdi": "3B",
+    "questions": [
+      { "id": "q1", "type": "mcq",
+        "stem": "Laki-laki 62 tahun … **Tata laksana yang paling tepat adalah…**",
+        "options": ["Aspirin", "Alteplase IV 0,9 mg/kgBB", "…", "…", "…"], "answer": "B",
+        "explanation": "Why B is right …", "cards": ["si-02"], "notes": ["Stroke iskemik"] },
+      { "id": "q2", "type": "blank",
+        "stem": "Skor risiko stroke setelah TIA adalah skor ______.",
+        "answers": ["ABCD2", "ABCD²"], "explanation": "…" }
+    ] }
+]
+```
+
+`type` is `mcq` (2–5 `options`, `answer` as a letter or 0-based number) or `blank` (`answers`, any of which counts). `cards` are card ids from this file or course; `notes` are note titles in the course. Re-importing updates questions with the same `id`.
+
 ## Updating
 
 - Items are matched by `id` first, then by name (subtopics, topics) or identical front text (cards).
