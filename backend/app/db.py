@@ -165,7 +165,8 @@ CREATE TABLE IF NOT EXISTS quiz_sets (
   system_id INTEGER REFERENCES systems(id) ON DELETE SET NULL,
   position INTEGER NOT NULL DEFAULT 0,
   ext_id TEXT,
-  created_at INTEGER
+  created_at INTEGER,
+  endless_only INTEGER NOT NULL DEFAULT 0   -- 1 = question bank used only in endless mode (not on the quiz map)
 );
 CREATE INDEX IF NOT EXISTS idx_quiz_sets_course ON quiz_sets(course_id, position);
 CREATE TABLE IF NOT EXISTS questions (
@@ -584,6 +585,7 @@ def init_db():
             ("courses", "buy_url", "TEXT"),      # where to buy a code (payment page, WhatsApp, form)
             ("courses", "buy_label", "TEXT"),
             ("courses", "sales_pitch", "TEXT"),  # Markdown "what's inside" shown to people previewing
+            ("quiz_sets", "endless_only", "INTEGER NOT NULL DEFAULT 0"),  # question bank for endless mode only
         ):
             if col not in _columns(con, table):
                 con.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")

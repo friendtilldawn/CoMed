@@ -113,6 +113,8 @@ def roadmap(con, user, course, sets_rows=None):
     editor = can_edit(con, user, course, "quiz")
     rows = sets_rows if sets_rows is not None else con.execute(
         "SELECT * FROM quiz_sets WHERE course_id=? ORDER BY position, id", (course["id"],)).fetchall()
+    banks = [r for r in rows if r["endless_only"]]  # endless-only question banks: not on the quiz map
+    rows = [r for r in rows if not r["endless_only"]]
     best = _best(con, user["id"], [r["id"] for r in rows])
     out, blocked = [], False
     for s in rows:
@@ -138,8 +140,13 @@ def roadmap(con, user, course, sets_rows=None):
             blocked = True
         out.append(d)
     with_q = [d for d in out if d["total"]]
-    endless = {"total": sum(d["total"] for d in with_q),
-               "unlocked": bool(with_q) and (editor or all((d["best_stars"] or 0) >= 1 for d in with_q))}
+    bank_list = [{"id": b["id"], "name": b["name"], "icon": b["icon"], "skdi": b["skdi"], "description": b["description"],
+                  "system_id": b["system_id"], "endless_only": 1,
+                  "total": con.execute("SELECT COUNT(*) FROM questions WHERE set_id=?", (b["id"],)).fetchone()[0]} for b in banks]
+    endless = {"total": sum(d["total"] for d in with_q) + sum(b["total"] for b in bank_list),
+               "unlocked": bool(with_q) and (editor or all((d["best_stars"] or 0) >= 1 for d in with_q)),
+               "banks": bank_list if editor else [],
+               "bank_questions": sum(b["total"] for b in bank_list)}
     return out, endless, editor
 
 
@@ -156,7 +163,11 @@ def topic_quiz(con, user, course, system_id, path):
 
 def _require_open(con, user, s):
     c = require_view(con, user, s["course_id"])
-    sets, _endless, _editor = roadmap(con, user, c)
+    sets, endless, editor = roadmap(con, user, c)
+    if s["endless_only"]:  # a bank for endless mode: open once endless is
+        if not (editor or endless["unlocked"]):
+            raise HTTPException(403, "quiz_locked")
+        return c
     me = next((d for d in sets if d["id"] == s["id"]), None)
     if me and me["locked"]:
         raise HTTPException(403, "quiz_locked")
@@ -171,7 +182,7 @@ def course_quiz(course_id: int, user=Depends(get_current_user), con=Depends(get_
     if preview:
         # Locked course: topic names and how many questions, nothing to open.
         sets = []
-        for s in con.execute("SELECT * FROM quiz_sets WHERE course_id=? ORDER BY position, id", (course_id,)).fetchall():
+        for s in con.execute("SELECT * FROM quiz_sets WHERE course_id=? AND endless_only=0 ORDER BY position, id", (course_id,)).fetchall():
             total = con.execute("SELECT COUNT(*) FROM questions WHERE set_id=?", (s["id"],)).fetchone()[0]
             sets.append({"id": s["id"], "name": s["name"], "icon": s["icon"], "skdi": s["skdi"], "total": total,
                          "correct": 0, "answered": 0, "best_stars": None, "runs": 0, "locked": bool(total),
@@ -191,6 +202,7 @@ class SetIn(BaseModel):
     skdi: str | None = None
     description: str | None = None
     system_id: int | None = None
+    endless_only: bool | None = None
 
 
 @router.post("/quiz-sets")
@@ -199,9 +211,11 @@ def create_set(data: SetIn, user=Depends(get_current_user), con=Depends(get_db, 
     name = (data.name or "").strip()
     if not name:
         raise HTTPException(400, "name_required")
-    sid = con.execute("INSERT INTO quiz_sets(course_id, name, icon, skdi, description, system_id, position, created_at) VALUES (?,?,?,?,?,?,?,?)",
+    sid = con.execute("INSERT INTO quiz_sets(course_id, name, icon, skdi, description, system_id, position, created_at, endless_only) "
+                      "VALUES (?,?,?,?,?,?,?,?,?)",
                       (data.course_id, name[:120], (data.icon or "").strip()[:8], parse_skdi(data.skdi), data.description or "",
-                       data.system_id or None, next_position(con, "quiz_sets", "course_id=?", (data.course_id,)), now())).lastrowid
+                       data.system_id or None, next_position(con, "quiz_sets", "course_id=?", (data.course_id,)), now(),
+                       1 if data.endless_only else 0)).lastrowid
     if parse_skdi(data.skdi) and user_settings(user).get("skdi_first", True):
         skdi_place(con, "quiz_sets", "course_id=?", (data.course_id,), sid, unit_key=None)
     return {"id": sid}
@@ -219,6 +233,8 @@ def update_set(set_id: int, data: SetIn, user=Depends(get_current_user), con=Dep
         con.execute("UPDATE quiz_sets SET description=? WHERE id=?", (data.description, set_id))
     if data.system_id is not None:
         con.execute("UPDATE quiz_sets SET system_id=? WHERE id=?", (data.system_id or None, set_id))
+    if data.endless_only is not None:
+        con.execute("UPDATE quiz_sets SET endless_only=? WHERE id=?", (1 if data.endless_only else 0, set_id))
     if data.skdi is not None and parse_skdi(data.skdi) != s["skdi"]:
         con.execute("UPDATE quiz_sets SET skdi=? WHERE id=?", (parse_skdi(data.skdi), set_id))
         if user_settings(user).get("skdi_first", True):
@@ -453,6 +469,8 @@ def start_run(set_id: int, user=Depends(get_current_user), con=Depends(get_db, s
     """Start a run through the topic's fixed set of questions (same questions, same order, every time)."""
     s = _set(con, set_id)
     c = _require_open(con, user, s)
+    if s["endless_only"]:
+        raise HTTPException(400, "quiz_endless_only")  # banks are played in endless mode, without stars
     qs = con.execute("SELECT * FROM questions WHERE set_id=? ORDER BY position, id", (set_id,)).fetchall()
     if not qs:
         raise HTTPException(400, "quiz_no_questions")

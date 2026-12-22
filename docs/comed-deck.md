@@ -105,6 +105,8 @@ A longer example with notes, a guideline, a video, an HTML card and an image is 
 
 A quiz topic can also say which course topic it belongs to: `"topic": "stroke"` (that topic's `id` from `subtopics`, or its name). Once that topic's roadmap is finished, the app suggests this quiz.
 
+Add `"endless_only": true` to a quiz topic to make it a **question bank for endless mode**: it doesn't appear on the quiz map, never has to be passed to unlock anything, and can't be played as a starred run; its questions are simply mixed into endless mode (which still opens once every regular quiz topic has 1★). Editors see these banks in a list under the quiz map, and can switch the setting in the quiz topic's edit window.
+
 **Quiz-only files.** The Quiz tab's *Import questions* takes a file with just the quiz: `{"quiz": [...]}` or the bare list `[...]`. It goes into that course; nothing else changes.
 
 ## Updating

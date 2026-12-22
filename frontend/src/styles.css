@@ -5080,3 +5080,5 @@ mark.hl-pink { background: color-mix(in srgb, var(--hl-pink) 75%, transparent); 
 .jc-summary { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 10px 12px; border-radius: var(--radius); background: var(--surface-2); }
 .jc-spark { display: inline-flex; align-items: flex-end; gap: 3px; height: 28px; }
 .jc-spark i { width: 7px; border-radius: 2px; background: var(--brand); opacity: 0.8; }
+.endless-banks { margin-top: 18px; }
+.endless-banks .manage-list { margin-top: 10px; }

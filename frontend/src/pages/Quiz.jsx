@@ -118,6 +118,7 @@ export function QuizTab({ course, onLocked, board }) {
         <QuizPath sets={sets} nextId={data.next_id} onOpen={data.preview ? () => onLocked?.() : setSel} endless={data.endless} course={course}
           onEndlessLocked={data.preview ? onLocked : null} />
       )}
+      {data.can_edit && !arranging && <EndlessBanks banks={data.endless?.banks || []} onEdit={setForm} onAdd={() => setForm({ endless_only: 1 })} />}
       <QuizSheet set={sel} canEdit={data.can_edit} onClose={() => setSel(null)} onEdit={(s) => { setSel(null); setForm(s) }} />
       {importing && <QuizImport course={course} onClose={() => setImporting(false)} onDone={reload} />}
       <SetForm open={!!form} set={form} course={course} subtopics={data.subtopics} onClose={() => setForm(null)} onSaved={() => { setForm(null); reload() }} />
@@ -219,16 +220,49 @@ function QuizSheet({ set, canEdit, onClose, onEdit }) {
   )
 }
 
+/** Editors only: question banks that are played in endless mode and never appear on the quiz map. */
+function EndlessBanks({ banks, onEdit, onAdd }) {
+  const { t } = useT()
+  return (
+    <div className="panel endless-banks">
+      <div className="row-actions" style={{ justifyContent: 'space-between' }}>
+        <div>
+          <b><span className="endless-symbol sm">∞</span> {t('endless_banks_title')}</b>
+          <p className="small muted" style={{ margin: 0 }}>{t('endless_banks_hint')}</p>
+        </div>
+        <button className="btn btn-small btn-ghost" onClick={onAdd}><Icon name="plus" size={16} /> {t('add_endless_bank')}</button>
+      </div>
+      {banks.length > 0 && (
+        <ul className="manage-list">
+          {banks.map((s) => (
+            <li key={s.id}>
+              <span className="manage-icon">{s.icon || '∞'}</span>
+              <div className="manage-main">
+                <b>{s.name}</b>
+                <span className="small muted">{t('n_questions', { n: s.total })} <SkdiChip level={s.skdi} /></span>
+              </div>
+              <div className="manage-actions">
+                <button className="icon-btn" onClick={() => onEdit(s)} aria-label={t('edit')}><Icon name="edit" size={16} /></button>
+                <Link className="icon-btn" to={`/quiz/${s.id}/manage`} aria-label={t('manage_questions')} title={t('manage_questions')}><Icon name="menu" size={16} /></Link>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  )
+}
+
 function SetForm({ open, set, course, subtopics = [], onClose, onSaved }) {
   const { t, errorText } = useT()
   const toast = useToast()
   const [v, setV] = useState({})
   useEffect(() => {
-    if (open) setV({ name: set?.name || '', icon: set?.icon || '', skdi: set?.skdi || '', description: set?.description || '', system_id: set?.system_id || '' })
+    if (open) setV({ name: set?.name || '', icon: set?.icon || '', skdi: set?.skdi || '', description: set?.description || '', system_id: set?.system_id || '', endless_only: !!set?.endless_only })
   }, [open, set])
   const save = async () => {
     try {
-      const body = { ...v, system_id: v.system_id ? Number(v.system_id) : 0 }
+      const body = { ...v, system_id: v.system_id ? Number(v.system_id) : 0, endless_only: !!v.endless_only }
       if (set?.id) await api.patch(`/api/quiz-sets/${set.id}`, body)
       else await api.post('/api/quiz-sets', { ...body, course_id: course.id })
       toast(t('saved'))
@@ -261,7 +295,11 @@ function SetForm({ open, set, course, subtopics = [], onClose, onSaved }) {
           </select>
         </Field>
         <Field label={t('description')}><textarea rows={2} value={v.description || ''} onChange={set_('description')} placeholder={t('quiz_desc_ph')} /></Field>
-        {subtopics.length > 0 && (
+        <div className="field">
+          <label className="check"><input type="checkbox" checked={!!v.endless_only} onChange={(e) => setV({ ...v, endless_only: e.target.checked })} /> {t('endless_only_label')}</label>
+          <span className="field-hint">{t('endless_only_hint')}</span>
+        </div>
+        {subtopics.length > 0 && !v.endless_only && (
           <Field label={t('quiz_linked_subtopic')} hint={t('quiz_linked_subtopic_hint')}>
             <select value={v.system_id || ''} onChange={set_('system_id')}>
               <option value="">—</option>

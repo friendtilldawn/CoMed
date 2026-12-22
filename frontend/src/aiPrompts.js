@@ -118,7 +118,7 @@ cards[]:
 notes[]: kind = "full" | "summary", title, body (Markdown). Use summary for a one-screen recap of a topic.
 resources[]: kind = "guideline" | "textbook" | "journal" | "other", title (required), organization, year, url, description. Only list sources that really exist; never invent a URL.
 videos[]: title and url (both required), description. Only real, public links.
-quiz[]: id, name (required), emoji, skdi, description, topic (the id or name of the course topic in "subtopics" that this quiz tests; the app suggests the quiz once that topic's roadmap is finished), questions[].
+quiz[]: id, name (required), emoji, skdi, description, topic (the id or name of the course topic in "subtopics" that this quiz tests; the app suggests the quiz once that topic's roadmap is finished), questions[]. Add "endless_only": true for a bank of mixed questions that is only played in endless mode (it doesn't appear on the quiz map and gives no stars).
 questions[]:
 - Multiple choice: "type": "mcq", stem, options (2–5 strings, without the letters), answer = "A" | "B" | "C" | "D" | "E".
 - Fill in the blank: "type": "blank", stem with ___ where the answer goes, answers = every accepted spelling (e.g. ["4,5", "4.5"]).
@@ -145,6 +145,7 @@ ${QUIZ_EXAMPLE}
 FIELDS
 quiz[] = quiz topics, in the order students should take them (easier and more common first):
 - id, name (required), emoji, skdi = "4A" | "4B" | "3A" | "3B" | "2" | "1" (SKDI 2012 level; leave it out if unsure), description.
+- endless_only (optional): true for a bank of mixed questions only played in endless mode (not on the quiz map, no stars).
 - topic: the name (or id) of the course topic this quiz goes with, exactly as it is named in the course (e.g. "Stroke"). The app suggests the quiz once that topic's roadmap is finished. Leave it out if you don't know the course's topics.
 - questions[]:
   - Multiple choice: "type": "mcq", stem, options (2–5 strings, without the letters), answer = "A" | "B" | "C" | "D" | "E".
@@ -190,7 +191,7 @@ cards[]:
 notes[]: kind = "full" | "summary", title, body (Markdown). Pakai summary untuk ringkasan satu layar sebuah topik.
 resources[]: kind = "guideline" | "textbook" | "journal" | "other", title (wajib), organization, year, url, description. Hanya sumber yang benar-benar ada; jangan mengarang URL.
 videos[]: title dan url (keduanya wajib), description. Hanya tautan publik yang nyata.
-quiz[]: id, name (wajib), emoji, skdi, description, topic (id atau nama topik kursus di "subtopics" yang diuji kuis ini; aplikasi menyarankan kuisnya setelah roadmap topik itu selesai), questions[].
+quiz[]: id, name (wajib), emoji, skdi, description, topic (id atau nama topik kursus di "subtopics" yang diuji kuis ini; aplikasi menyarankan kuisnya setelah roadmap topik itu selesai), questions[]. Tambahkan "endless_only": true untuk bank soal campuran yang hanya dimainkan di mode tanpa akhir (tidak tampil di peta kuis dan tidak memberi bintang).
 questions[]:
 - Pilihan ganda: "type": "mcq", stem, options (2–5 teks, tanpa huruf), answer = "A" | "B" | "C" | "D" | "E".
 - Isian: "type": "blank", stem dengan ___ di tempat jawaban, answers = semua ejaan yang diterima (mis. ["4,5", "4.5"]).
@@ -217,6 +218,7 @@ ${QUIZ_EXAMPLE}
 ISIAN
 quiz[] = topik kuis, sesuai urutan dikerjakan (yang lebih mudah dan sering lebih dulu):
 - id, name (wajib), emoji, skdi = "4A" | "4B" | "3A" | "3B" | "2" | "1" (tingkat SKDI 2012; kosongkan bila ragu), description.
+- endless_only (opsional): true untuk bank soal campuran yang hanya dimainkan di mode tanpa akhir (tidak tampil di peta kuis, tanpa bintang).
 - topic: nama (atau id) topik kursus yang dipasangkan dengan kuis ini, persis seperti namanya di kursus (mis. "Stroke"). Aplikasi menyarankan kuisnya setelah roadmap topik itu selesai. Kosongkan bila kamu tidak tahu daftar topik kursusnya.
 - questions[]:
   - Pilihan ganda: "type": "mcq", stem, options (2–5 teks, tanpa huruf), answer = "A" | "B" | "C" | "D" | "E".

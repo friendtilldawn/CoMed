@@ -661,7 +661,8 @@ def leaderboard(course_id: int, period: str = "week", sort: str = "xp", board: s
         a[1] += (r["acc"] or 0) * (r["n"] or 0)
         a[2] += r["n"] or 0
         a[3] += 1
-    quiz_total = con.execute("SELECT COUNT(*) FROM quiz_sets q WHERE q.course_id=? AND EXISTS (SELECT 1 FROM questions WHERE set_id=q.id)",
+    quiz_total = con.execute("SELECT COUNT(*) FROM quiz_sets q WHERE q.course_id=? AND q.endless_only=0 "
+                             "AND EXISTS (SELECT 1 FROM questions WHERE set_id=q.id)",
                              (course_id,)).fetchone()[0]
     today = date.fromisoformat(today_date(settings))
 

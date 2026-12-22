@@ -205,7 +205,10 @@ def _quiz(v) -> list:
              "emoji": _s(qs.get("emoji") or qs.get("icon"), f"{w}.emoji", 16), "skdi": parse_skdi(qs.get("skdi")),
              "description": _s(qs.get("description"), f"{w}.description", 2000), "questions": [],
              # the course topic this quiz belongs to (its id or name), so it's suggested once that roadmap is done
-             "topic": _s(qs.get("topic") or qs.get("subtopic") or qs.get("linked_topic"), f"{w}.topic", 160).strip()}
+             "topic": _s(qs.get("topic") or qs.get("subtopic") or qs.get("linked_topic"), f"{w}.topic", 160).strip(),
+             # a question bank only for endless mode (not on the quiz map, no stars)
+             "endless_only": bool(qs.get("endless_only") or qs.get("endless")
+                                  or str(qs.get("mode") or "").strip().lower() == "endless")}
         for j, q in enumerate(_list(qs.get("questions"), f"{w}.questions")):
             qw = f"{w}.questions[{j}]"
             if not isinstance(q, dict):
@@ -278,14 +281,16 @@ def _import_quiz(con, cid, quiz, m, stats):
             set_id = row["id"]
             con.execute("UPDATE quiz_sets SET name=?, icon=COALESCE(NULLIF(?, ''), icon), skdi=COALESCE(?, skdi), "
                         "description=CASE WHEN ?!='' THEN ? ELSE description END, ext_id=COALESCE(?, ext_id), "
-                        "system_id=COALESCE(?, system_id) WHERE id=?",
-                        (s["name"], s["emoji"], s["skdi"], s["description"], s["description"], s["id"] or None, linked, set_id))
+                        "system_id=COALESCE(?, system_id), endless_only=? WHERE id=?",
+                        (s["name"], s["emoji"], s["skdi"], s["description"], s["description"], s["id"] or None, linked,
+                         1 if s["endless_only"] else 0, set_id))
             stats["quiz_topics"]["updated"] += 1
         else:
-            set_id = con.execute("INSERT INTO quiz_sets(course_id, name, icon, skdi, description, position, ext_id, system_id, created_at) "
-                                 "VALUES (?,?,?,?,?,?,?,?,?)",
+            set_id = con.execute("INSERT INTO quiz_sets(course_id, name, icon, skdi, description, position, ext_id, system_id, created_at, "
+                                 "endless_only) VALUES (?,?,?,?,?,?,?,?,?,?)",
                                  (cid, s["name"], s["emoji"], s["skdi"], s["description"],
-                                  next_position(con, "quiz_sets", "course_id=?", (cid,)), s["id"] or _new_id(s["name"]), linked, now())).lastrowid
+                                  next_position(con, "quiz_sets", "course_id=?", (cid,)), s["id"] or _new_id(s["name"]), linked, now(),
+                                  1 if s["endless_only"] else 0)).lastrowid
             stats["quiz_topics"]["new"] += 1
         for qpos, q in enumerate(s["questions"]):
             cards = _card_refs(con, cid, q["cards"])
@@ -681,6 +686,8 @@ def export_course(con, course_id: int) -> tuple[dict, set]:
             sx["skdi"] = s["skdi"]
         if s["description"]:
             sx["description"] = s["description"]
+        if s["endless_only"]:
+            sx["endless_only"] = True
         if s["system_id"]:
             sys_row = con.execute("SELECT * FROM systems WHERE id=?", (s["system_id"],)).fetchone()
             if sys_row:
