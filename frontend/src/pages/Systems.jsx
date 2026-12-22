@@ -112,7 +112,7 @@ export default function SystemList({ course, systems, onChanged, where }) {
             return (
               <li key={s.id} className="system-row" style={{ '--sys-color': s.color }}>
                 <Link to={`/systems/${s.id}`} className="system-link">
-                  <span className="system-icon">{s.icon}</span>
+                  <span className="system-icon">{s.icon}{course.locked && <span className="system-lock" aria-label={t('locked_chip')}><Icon name="lock" size={12} stroke={2.6} /></span>}</span>
                   <div className="system-body">
                     <div className="system-title">
                       <h3>{systemName(s, lang)}</h3>
@@ -123,7 +123,7 @@ export default function SystemList({ course, systems, onChanged, where }) {
                       {s.topic_count} {t('topics')} · {st.total} {t('cards')}
                       {s.topics_completed > 0 && ` · ${s.topics_completed} ${t('completed').toLowerCase()}`}
                     </span>
-                    {st.total > 0 && <Bar value={prog} color={s.color} label={t('learned')} />}
+                    {st.total > 0 && !course.locked && <Bar value={prog} color={s.color} label={t('learned')} />}
                   </div>
                 </Link>
                 {editMode && (

@@ -20,6 +20,7 @@ export function JoinCodes({ course, onChanged }) {
   const { site } = useAuth()
   const toast = useToast()
   const list = useLoad(() => api.get(`/api/courses/${course.id}/join-codes`), [course.id])
+  const sum = useLoad(() => api.get(`/api/courses/${course.id}/join-codes/summary`), [course.id, list.data])
   const [f, setF] = useState({ max_uses: 1, expires_days: 7, count: 1, note: '' })
   const [fresh, setFresh] = useState([])
   const [busy, setBusy] = useState(false)
@@ -81,7 +82,7 @@ export function JoinCodes({ course, onChanged }) {
           </Field>
           <Field label={t('jc_count')}>
             <select value={f.count} onChange={(e) => setF({ ...f, count: Number(e.target.value) })}>
-              {[1, 5, 10, 20, 30, 50].map((n) => <option key={n} value={n}>{n}</option>)}
+              {[1, 5, 10, 20, 30, 50, 100, 200].map((n) => <option key={n} value={n}>{n}</option>)}
             </select>
           </Field>
           <Field label={t('invite_note')}>
@@ -110,6 +111,15 @@ export function JoinCodes({ course, onChanged }) {
 
       {list.loading && !list.data ? <Spinner /> : list.error ? <ErrorBox error={list.error} onRetry={list.reload} /> : (
         <div className="stack-sm">
+          {sum.data?.total > 0 && (
+            <div className="jc-summary">
+              <span className="small"><b>{t('jc_summary', sum.data)}</b></span>
+              <span className="jc-spark" title={t('jc_weeks')} aria-label={t('jc_weeks')}>
+                {sum.data.weeks.map((n, i) => <i key={i} style={{ height: `${4 + (n / Math.max(1, ...sum.data.weeks)) * 22}px` }} title={String(n)} />)}
+              </span>
+              <a className="btn btn-ghost btn-small" href={`/api/courses/${course.id}/join-codes.csv`} download><Icon name="download" size={16} /> {t('jc_csv')}</a>
+            </div>
+          )}
           <div className="jc-list-head">
             <b>{showAll ? t('jc_all_codes') : t('jc_active_codes', { n: active.length })}</b>
             {rows.length > active.length && (

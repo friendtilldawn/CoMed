@@ -17,6 +17,7 @@ import { StageTag } from '../components/Stage'
 import { CourseMembers } from '../components/Members'
 import { PermissionsPanel } from '../components/Permissions'
 import { MineBox, mine as mineOf, shared as sharedOf } from '../components/Mine'
+import { LockedMaterials, PreviewBanner, SalesCard, SalesSettings, UnlockModal } from '../components/Unlock'
 
 // ------------------------------------------------------------------ shared bits
 export function VisibilityBadge({ v }) {
@@ -105,7 +106,7 @@ function CourseCard({ c, onChanged }) {
         </button>
       )}
       {!c.joined && c.locked && (
-        <span className="pill course-lock" title={t('join_' + c.join_policy + '_hint')}><Icon name="lock" size={12} /> {t('join_' + c.join_policy + '_short')}</span>
+        <span className="pill course-lock" title={t('join_' + c.join_policy + '_hint')}><Icon name="lock" size={12} /> {c.price_text || t('join_' + c.join_policy + '_short')}</span>
       )}
     </Link>
   )
@@ -244,6 +245,7 @@ export function CoursePage() {
   const [sp, setSp] = useSearchParams()
   const tab = sp.get('tab') || 'systems'
   const { data: c, error, loading, reload } = useLoad(() => api.get(`/api/courses/${id}`), [id])
+  const [unlocking, setUnlocking] = useState(false)
   const glanceOn = !!(site?.leaderboards && c && !c.locked && c.joined && (c.visibility !== 'private' || c.members_count > 1))
   const glance = useLoad(() => (glanceOn ? api.get(`/api/courses/${id}/board-glance`) : Promise.resolve(null)), [id, glanceOn])
   const g = glance.data?.enabled ? glance.data : null
@@ -264,9 +266,11 @@ export function CoursePage() {
   }
   const showBoard = site?.leaderboards && (c.visibility !== 'private' || c.members_count > 1) && !c.locked
   const m = c.materials || {}
-  const tabs = c.locked ? [] : [
+  const locked = !!c.locked
+  const ask = () => setUnlocking(true)
+  const tabs = [
     { id: 'systems', label: t('tab_systems'), icon: 'grid', count: c.systems.length },
-    { id: 'quiz', label: t('tab_quiz'), icon: 'bolt' },
+    { id: 'quiz', label: t('tab_quiz'), icon: locked ? 'lock' : 'bolt' },
     { id: 'notes', label: t('tab_notes'), icon: 'book', count: m.notes || undefined },
     { id: 'guidelines', label: t('tab_guidelines'), icon: 'file', count: m.guidelines || undefined },
     { id: 'videos', label: t('tab_videos'), icon: 'play', count: m.videos || undefined },
@@ -274,15 +278,16 @@ export function CoursePage() {
   if (showBoard) tabs.push({ id: 'leaderboard', label: t('tab_leaderboard'), icon: 'trophy' })
   const runsCourse = c.can_manage_perms || Object.values(c.perms || {}).some(Boolean)
   tabs.push({ id: 'about', label: runsCourse ? t('tab_course_settings') : t('tab_about'), icon: runsCourse ? 'sliders' : 'book' })
-  const shownTab = c.locked ? 'about' : tab
+  const shownTab = tab
 
   return (
-    <div className="page" style={{ '--sys-color': c.color }}>
+    <div className={`page ${locked ? 'is-preview' : ''}`} style={{ '--sys-color': c.color }}>
       <header className="course-head">
         <span className="course-icon big-icon">{c.icon}</span>
         <div className="course-head-body">
           <div className="course-badges">
             <VisibilityBadge v={c.visibility} />
+            {locked && <span className="lock-chip"><Icon name="lock" size={13} /> {t('locked_chip')}</span>}
             {c.joined && <CourseSwitcher current={c.id} />}
             {g && showBoard && g.ranked > 1 && (
               <button className="rank-chip" onClick={() => setSp({ tab: 'leaderboard' }, { replace: true })} title={t('tab_leaderboard')}>
@@ -294,7 +299,7 @@ export function CoursePage() {
           <p className="small muted">
             {c.visibility === 'featured' ? t('by_provider') : t('by_user', { name: c.owner_name })} · {c.members_count} {t('members_lc')}
           </p>
-          {totals.total > 0 && (
+          {totals.total > 0 && !c.locked && (
             <div className="course-progress">
               <Bar value={totals.learned / totals.total} color={c.color} label={t('learned')} />
               <span className="small muted">{t('learned_of', { n: totals.learned, total: totals.total })}</span>
@@ -304,8 +309,8 @@ export function CoursePage() {
       </header>
 
       <div className="cta-row">
-        {c.locked ? (
-          <JoinGate course={c} onJoined={reload} />
+        {locked ? (
+          <PreviewBanner course={c} onUnlock={ask} />
         ) : !c.joined ? (
           <button className="btn btn-primary btn-lg" onClick={join}><Icon name="plus" size={18} /> {t('join_course')}</button>
         ) : (
@@ -330,12 +335,16 @@ export function CoursePage() {
       {tabs.length > 1 && <Tabs tabs={tabs} value={shownTab} onChange={(v) => setSp(v === 'systems' ? {} : { tab: v }, { replace: true })} />}
       <div className="tab-panel">
         {shownTab === 'systems' && g && showBoard && g.top.length > 1 && <MiniPodium g={g} onOpen={() => setSp({ tab: 'leaderboard' }, { replace: true })} />}
+        {shownTab === 'systems' && locked && <SalesCard course={c} onUnlock={ask} />}
         {shownTab === 'systems' && <SystemList course={c} systems={c.systems} onChanged={reload} where={g?.where} />}
-        {shownTab === 'quiz' && <QuizTab course={c} />}
-        {['notes', 'guidelines', 'videos'].includes(shownTab) && <CourseMaterials course={c} kind={shownTab} onChanged={reload} />}
+        {shownTab === 'quiz' && <QuizTab course={c} onLocked={ask} board={showBoard && c.joined ? <QuizBoardCard course={c} onOpen={() => setSp({ tab: 'leaderboard', board: 'quiz' }, { replace: true })} /> : null} />}
+        {['notes', 'guidelines', 'videos'].includes(shownTab) && (locked
+          ? <LockedMaterials kind={shownTab} count={m[shownTab]} onUnlock={ask} />
+          : <CourseMaterials course={c} kind={shownTab} onChanged={reload} />)}
         {shownTab === 'leaderboard' && showBoard && <Leaderboard course={c} onChanged={reload} />}
         {shownTab === 'about' && <CourseAbout course={c} onChanged={reload} />}
       </div>
+      <UnlockModal open={unlocking} course={c} onClose={() => setUnlocking(false)} onJoined={() => { setUnlocking(false); reload() }} />
     </div>
   )
 }
@@ -453,6 +462,30 @@ function MiniPodium({ g, onOpen }) {
   )
 }
 
+/** Quiz tab: the stars board at a glance (your rank and the top 3). */
+function QuizBoardCard({ course, onOpen }) {
+  const { t } = useT()
+  const { data: g } = useLoad(() => api.get(`/api/courses/${course.id}/board-glance?board=quiz`), [course.id])
+  if (!g?.enabled || !g.top?.length) return null
+  return (
+    <button className="mini-podium quiz-board" onClick={onOpen} aria-label={t('board_quiz')}>
+      <span className="mini-podium-label small muted"><Icon name="bolt" size={14} /> {t('board_quiz')}</span>
+      <span className="mini-podium-list">
+        {g.top.map((r) => (
+          <span key={r.user_id} className={`mp-item ${r.is_me ? 'me' : ''}`}>
+            <span className="mp-medal" aria-hidden="true">{MEDALS[r.rank - 1]}</span>
+            <Avatar user={{ id: r.user_id, display_name: r.name, avatar: r.avatar }} size={24} />
+            <span className="mp-name">{r.is_me ? t('you') : r.name}</span>
+            <span className="mp-xp small muted">{r.stars} ★</span>
+          </span>
+        ))}
+      </span>
+      {g.shared && g.rank > 3 && <span className="mp-me small">{t('you_are_n', { n: g.rank })} · {g.stars} ★</span>}
+      <span className="mp-more small">{t('see_board')} <Icon name="right" size={14} /></span>
+    </button>
+  )
+}
+
 // ------------------------------------------------------------------ leaderboard
 const MEDALS = ['🥇', '🥈', '🥉']
 
@@ -461,7 +494,8 @@ function Leaderboard({ course, onChanged }) {
   const toast = useToast()
   const [period, setPeriod] = useState('week')
   const [sort, setSort] = useState('xp')
-  const { data, loading, reload } = useLoad(() => api.get(`/api/courses/${course.id}/leaderboard?period=${period}&sort=${sort}`), [course.id, period, sort])
+  const [board, setBoard] = useState(() => new URLSearchParams(window.location.search).get('board') || 'learn')
+  const { data, loading, reload } = useLoad(() => api.get(`/api/courses/${course.id}/leaderboard?period=${period}&sort=${sort}&board=${board}`), [course.id, period, sort, board])
 
   const setShare = async (value) => {
     await api.post(`/api/courses/${course.id}/share`, { value })
@@ -484,15 +518,24 @@ function Leaderboard({ course, onChanged }) {
           <input type="checkbox" role="switch" checked={!!me?.shared} onChange={(e) => setShare(e.target.checked)} aria-label={t('share_progress')} />
         </label>
       </div>
+      <div className="segmented board-kind" role="tablist">
+        {['learn', 'quiz', 'overall'].map((b) => (
+          <button key={b} role="tab" aria-selected={board === b} className={board === b ? 'on' : ''} onClick={() => setBoard(b)}>
+            <Icon name={b === 'learn' ? 'layers' : b === 'quiz' ? 'bolt' : 'trophy'} size={15} /> {t('board_' + b)}
+          </button>
+        ))}
+      </div>
       <div className="board-controls">
         <div className="segmented">
           <button className={period === 'week' ? 'on' : ''} onClick={() => setPeriod('week')}>{t('this_week')}</button>
           <button className={period === 'all' ? 'on' : ''} onClick={() => setPeriod('all')}>{t('all_time')}</button>
         </div>
-        <div className="segmented">
-          <button className={sort === 'xp' ? 'on' : ''} onClick={() => setSort('xp')}>XP</button>
-          <button className={sort === 'time' ? 'on' : ''} onClick={() => setSort('time')}><Icon name="clock" size={14} /> {t('study_time')}</button>
-        </div>
+        {board === 'learn' && (
+          <div className="segmented">
+            <button className={sort === 'xp' ? 'on' : ''} onClick={() => setSort('xp')}>XP</button>
+            <button className={sort === 'time' ? 'on' : ''} onClick={() => setSort('time')}><Icon name="clock" size={14} /> {t('study_time')}</button>
+          </div>
+        )}
       </div>
       {data.rows.length === 0 ? (
         <Empty icon="trophy" title={t('board_empty')}>{t('board_empty_hint')}</Empty>
@@ -505,19 +548,22 @@ function Leaderboard({ course, onChanged }) {
               <span className="board-name">
                 <b>{r.name}{r.is_me && ` (${t('you')})`} <StageTag stage={r.stage} /></b>
                 <span className="small muted">
-                  {r.learned}/{data.total_cards} {t('cards')} · {pct(r.mature, data.total_cards)}% {t('mature').toLowerCase()}
+                  {board === 'quiz'
+                    ? <>{t('quiz_topics_done', { n: r.quiz_topics, total: data.quiz_topics })}{r.quiz_accuracy != null && ` · ${Math.round(r.quiz_accuracy * 100)}% ${t('correct_word')}`}</>
+                    : <>{r.learned}/{data.total_cards} {t('cards')} · {pct(r.mature, data.total_cards)}% {t('mature').toLowerCase()}</>}
                   {r.streak > 0 && <> · <Icon name="fire" size={12} /> {r.streak}</>}
                 </span>
                 {!r.shared && <span className="small muted">{t('only_you_see')}</span>}
               </span>
-              {sort === 'time'
-                ? <span className="board-xp"><b>{formatSeconds(r.seconds, lang)}</b></span>
+              {board === 'quiz' ? <span className="board-xp"><b>{r.stars}</b> ★</span>
+                : board === 'overall' ? <span className="board-xp"><b>{r.overall}</b> {t('points_short')}</span>
+                : sort === 'time' ? <span className="board-xp"><b>{formatSeconds(r.seconds, lang)}</b></span>
                 : <span className="board-xp"><b>{r.xp}</b> XP</span>}
             </li>
           ))}
         </ol>
       )}
-      <p className="small muted">{sort === 'time' ? t('study_time_hint') : t('xp_explainer')} · {t('n_sharing', { n: data.shared, total: data.members })}</p>
+      <p className="small muted">{board === 'quiz' ? t('quiz_board_explainer') : board === 'overall' ? t('overall_explainer') : sort === 'time' ? t('study_time_hint') : t('xp_explainer')} · {t('n_sharing', { n: data.shared, total: data.members })}</p>
     </div>
   )
 }
@@ -597,6 +643,7 @@ function CourseAbout({ course, onChanged }) {
               </label>
             ))}
           </div>
+          {course.join_policy !== 'open' && <SalesSettings course={course} onSaved={onChanged} />}
           {course.join_policy === 'code' && (
             <>
               <h3 className="jc-heading"><Icon name="ticket" size={18} /> {t('jc_title')}</h3>

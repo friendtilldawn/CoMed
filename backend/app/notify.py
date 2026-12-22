@@ -153,10 +153,10 @@ def _claim(con, user_id: int, column: str, day: str) -> bool:
 
 def reminder_context(con, user, settings) -> dict:
     """Due cards and the next topic, for the wording of reminders and the Home nudge."""
-    from .routers.study import JOINED_CARDS
+    from .routers.study import scoped_cards
     due = con.execute(
         "SELECT COUNT(*) FROM card_progress WHERE user_id=? AND state IN ('learning','review','relearning') "
-        "AND suspended=0 AND due<=? AND " + JOINED_CARDS, (user["id"], day_start_ts(settings) + 86400)).fetchone()[0]
+        "AND suspended=0 AND due<=? AND " + scoped_cards(con, user), (user["id"], day_start_ts(settings) + 86400)).fetchone()[0]
     topic = None
     if not due:
         from .progress import next_topic, system_path

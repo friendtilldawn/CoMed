@@ -11,30 +11,49 @@ import { useAuth, useLoad, useT, useToast } from '../context'
 import { pct, systemName } from '../util'
 import { SystemForm } from './Systems'
 import { SKDI_LEVELS, SkdiChip } from '../components/Skdi'
+import { LockedMaterials, PreviewBanner, UnlockModal } from '../components/Unlock'
+import { QuizNudge, pickQuiz, quizLink } from '../components/TopicQuiz'
+import { Stars } from '../components/Stars'
 
 export default function SystemPage() {
   const { id } = useParams()
   const { t, lang } = useT()
   const { user } = useAuth()
+  const toast = useToast()
   const nav = useNavigate()
   const [sp, setSp] = useSearchParams()
   const tab = sp.get('tab') || 'path'
   const { data: s, error, loading, reload } = useLoad(() => api.get(`/api/systems/${id}`), [id])
   const [editing, setEditing] = useState(false)
+  const [unlocking, setUnlocking] = useState(false)
 
   if (loading && !s) return <Spinner />
   if (error) return <ErrorBox error={error} onRetry={reload} />
   const st = s.stats
+  const locked = !!s.preview
+  const ask = () => setUnlocking(true)
+  const cnt = s.counts || { notes: s.notes.length, guidelines: s.resources.length, videos: s.videos.length }
+  const cardTotal = locked ? s.topics.reduce((a, x) => a + (x.stats?.total || 0), 0) : st.total
   const tabs = [
     { id: 'path', label: t('tab_path'), icon: 'pulse' },
-    { id: 'notes', label: t('tab_notes'), icon: 'book', count: s.notes.length },
-    { id: 'guidelines', label: t('tab_guidelines'), icon: 'file', count: s.resources.length },
-    { id: 'videos', label: t('tab_videos'), icon: 'play', count: s.videos.length },
+    { id: 'notes', label: t('tab_notes'), icon: locked ? 'lock' : 'book', count: cnt.notes },
+    { id: 'guidelines', label: t('tab_guidelines'), icon: locked ? 'lock' : 'file', count: cnt.guidelines },
+    { id: 'videos', label: t('tab_videos'), icon: locked ? 'lock' : 'play', count: cnt.videos },
   ]
   if (s.can_edit) tabs.push({ id: 'manage', label: t('tab_manage'), icon: 'edit' })
+  const q = s.quiz
+  const qset = pickQuiz(q)
+  const finale = !locked && q && (qset || q.course_has_questions) && s.topics.length ? {
+    ready: q.done,
+    label: qset ? qset.name : t('tab_quiz'),
+    bubble: qset && (qset.best_stars || 0) >= 1 ? null : t('take_quiz'),
+    stars: qset && qset.best_stars != null ? <Stars n={qset.best_stars} size={15} className="path-stars" /> : null,
+    meta: !q.done ? t('finale_waiting') : qset ? t('n_questions', { n: qset.total }) : t('nudge_course_quiz_short'),
+    onClick: () => (q.done ? nav(quizLink(qset, s.course.id)) : toast(t('finale_waiting_toast'))),
+  } : null
 
   return (
-    <div className="page" style={{ '--sys-color': s.color }}>
+    <div className={`page ${locked ? 'is-preview' : ''}`} style={{ '--sys-color': s.color }}>
       <BackLink to={`/courses/${s.course.id}`}>{s.course.icon} {s.course.title}</BackLink>
       <header className="sys-head">
         <span className="sys-head-icon">{s.icon}</span>
@@ -43,9 +62,9 @@ export default function SystemPage() {
           {lang === 'en' && s.name_en ? <p className="muted small">{s.name}</p> : s.name_en ? <p className="muted small">{s.name_en}</p> : null}
           <p className="sys-stats small">
             <span><b>{s.topics.length}</b> {t('topics')}</span>
-            <span><b>{st.total}</b> {t('cards')}</span>
-            <span><b>{pct(st.learned, st.total)}%</b> {t('learned').toLowerCase()}</span>
-            <span><b>{pct(st.mature, st.total)}%</b> {t('mature').toLowerCase()}</span>
+            <span><b>{cardTotal}</b> {t('cards')}</span>
+            {!locked && <span><b>{pct(st.learned, st.total)}%</b> {t('learned').toLowerCase()}</span>}
+            {!locked && <span><b>{pct(st.mature, st.total)}%</b> {t('mature').toLowerCase()}</span>}
           </p>
         </div>
         {s.can_edit && (
@@ -56,6 +75,7 @@ export default function SystemPage() {
       </header>
 
       <div className="cta-row">
+        {locked && <PreviewBanner course={s.course} onUnlock={ask} />}
         {s.next_topic_id && (
           <button className="btn btn-primary" onClick={() => nav(`/study/learn?system_id=${s.id}`)}>
             <Icon name="book" size={18} /> {t('learn_new_cards')}
@@ -73,22 +93,26 @@ export default function SystemPage() {
         )}
       </div>
 
+      {!locked && <QuizNudge quiz={q} courseId={s.course.id} systemName={systemName(s, lang)} canEditQuiz={!!s.perms?.quiz} />}
+
       <Tabs tabs={tabs} value={tab} onChange={(v) => setSp(v === 'path' ? {} : { tab: v }, { replace: true })} />
 
       <div className="tab-panel">
         {tab === 'path' &&
           (s.topics.length ? (
-            <PathView topics={s.topics} onChanged={reload} canEdit={s.can_edit} />
+            <PathView topics={s.topics} onChanged={reload} canEdit={s.can_edit} onLocked={locked ? ask : undefined} finale={finale} />
           ) : (
             <Empty icon="pulse" title={t('no_topics')} action={s.can_edit && (
               <button className="btn btn-primary" onClick={() => setSp({ tab: 'manage' })}>{t('add_topic')}</button>
             )}>{t('no_topics_hint')}</Empty>
           ))}
-        {tab === 'notes' && <><NotesPanel notes={sharedOf(s.notes)} scope={{ system_id: s.id }} canEdit={!!s.perms?.notes} /><MineBox kind="notes" items={mineOf(s.notes)} scope={{ system_id: s.id }} /></>}
-        {tab === 'guidelines' && <><ResourceList items={sharedOf(s.resources)} scope={{ system_id: s.id }} canEdit={!!s.perms?.guidelines} onChanged={reload} /><MineBox kind="guidelines" items={mineOf(s.resources)} scope={{ system_id: s.id }} onChanged={reload} /></>}
-        {tab === 'videos' && <><VideoList items={sharedOf(s.videos)} scope={{ system_id: s.id }} canEdit={!!s.perms?.videos} onChanged={reload} /><MineBox kind="videos" items={mineOf(s.videos)} scope={{ system_id: s.id }} onChanged={reload} /></>}
+        {locked && tab !== 'path' && <LockedMaterials kind={tab} count={cnt[tab]} onUnlock={ask} />}
+        {!locked && tab === 'notes' && <><NotesPanel notes={sharedOf(s.notes)} scope={{ system_id: s.id }} canEdit={!!s.perms?.notes} /><MineBox kind="notes" items={mineOf(s.notes)} scope={{ system_id: s.id }} /></>}
+        {!locked && tab === 'guidelines' && <><ResourceList items={sharedOf(s.resources)} scope={{ system_id: s.id }} canEdit={!!s.perms?.guidelines} onChanged={reload} /><MineBox kind="guidelines" items={mineOf(s.resources)} scope={{ system_id: s.id }} onChanged={reload} /></>}
+        {!locked && tab === 'videos' && <><VideoList items={sharedOf(s.videos)} scope={{ system_id: s.id }} canEdit={!!s.perms?.videos} onChanged={reload} /><MineBox kind="videos" items={mineOf(s.videos)} scope={{ system_id: s.id }} onChanged={reload} /></>}
         {tab === 'manage' && <ManageTopics system={s} onChanged={reload} />}
       </div>
+      <UnlockModal open={unlocking} course={s.course} onClose={() => setUnlocking(false)} onJoined={() => { setUnlocking(false); reload() }} />
       <SystemForm open={editing} onClose={() => setEditing(false)} system={s} onSaved={reload} courseId={s.course_id} />
     </div>
   )

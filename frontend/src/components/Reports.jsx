@@ -9,7 +9,7 @@ import { useSocialCounts } from './Social'
 
 export const REASONS = ['wrong', 'outdated', 'typo', 'unclear', 'duplicate', 'other']
 
-export function ReportDialog({ card, open, onClose, onChanged }) {
+export function ReportDialog({ card, open, onClose, onChanged, onHidden }) {
   const { t, errorText } = useT()
   const toast = useToast()
   const { refresh } = useSocialCounts()
@@ -17,6 +17,7 @@ export function ReportDialog({ card, open, onClose, onChanged }) {
   const [reason, setReason] = useState('wrong')
   const [note, setNote] = useState('')
   const [editNote, setEditNote] = useState('')
+  const [offNote, setOffNote] = useState('')
 
   useEffect(() => {
     if (!open || !card) return
@@ -26,12 +27,14 @@ export function ReportDialog({ card, open, onClose, onChanged }) {
       setReason(s.mine.report?.reason || 'wrong')
       setNote(s.mine.report?.note || '')
       setEditNote(s.mine.edit?.note || '')
+      setOffNote(s.disabled?.note || '')
     }).catch((e) => toast(errorText(e), 'error'))
   }, [open, card?.id]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  const run = async (fn, msg) => {
+  const run = async (fn, msg, hidden) => {
     try {
       await fn()
+      if (hidden) onHidden?.()
       if (msg) toast(msg)
       refresh?.()
       onChanged?.()
@@ -46,6 +49,33 @@ export function ReportDialog({ card, open, onClose, onChanged }) {
     <Modal open={open} onClose={onClose} title={t('flag_card')}>
       {!state ? <p className="muted">…</p> : (
         <div className="form report-dialog">
+          <section className="report-sec turn-off">
+            <h3><Icon name="eyeoff" size={17} /> {t('turn_off_card')}</h3>
+            <div className="turn-off-row">
+              <div>
+                <b>{t('hide_for_me')}</b>
+                <p className="small muted">{state.hidden ? t('hidden_for_me_on') : t('hide_for_me_hint')}</p>
+              </div>
+              <button className={`btn btn-small ${state.hidden ? 'btn-primary' : 'btn-ghost'}`}
+                onClick={() => run(() => api.post(`/api/cards/${card.id}/suspend`, { value: !state.hidden }), state.hidden ? t('card_shown_again') : t('card_hidden_for_me'), !state.hidden)}>
+                {state.hidden ? t('show_again') : t('hide')}
+              </button>
+            </div>
+            {state.can_edit && (
+              <div className="turn-off-row everyone">
+                <div>
+                  <b>{t('off_for_everyone')}</b>
+                  <p className="small muted">{state.disabled ? t('off_by', { name: state.disabled.by_name || '—' }) : t('off_for_everyone_hint')}</p>
+                  {!state.disabled && <input value={offNote} onChange={(e) => setOffNote(e.target.value)} placeholder={t('off_note_ph')} maxLength={300} />}
+                  {state.disabled?.note && <p className="small fix-note">{state.disabled.note}</p>}
+                </div>
+                <button className={`btn btn-small ${state.disabled ? 'btn-primary' : 'btn-ghost'}`}
+                  onClick={() => run(() => api.post(`/api/cards/${card.id}/disable`, { value: !state.disabled, note: offNote }), state.disabled ? t('card_back_on') : t('card_off_everyone'), !state.disabled)}>
+                  {state.disabled ? t('turn_back_on') : t('turn_off')}
+                </button>
+              </div>
+            )}
+          </section>
           {state.can_edit && (
             <section className="report-sec">
               <h3>{t('edit_later')}</h3>

@@ -18,13 +18,15 @@ from ..common import (
 from ..db import FILES_DIR, MEDIA_DIR, get_db, now, row_to_dict, rows_to_list
 from ..perms import (
     can_edit, course_of_row, perms_dict, course_of_system, course_of_topic, edit_system, edit_topic, joined_ids, require_edit,
-    require_view, view_system, view_topic,
+    require_view, view_or_preview, view_system, view_topic,
 )
 from ..progress import ZERO, next_topic, system_path, system_stats, topic_stats
 
 router = APIRouter()
 
 SAFE_NAME = re.compile(r"^[A-Za-z0-9._-]+$")
+MEDIA_MAX = 25 * 1024 * 1024  # one picture / sound / clip pasted into a card
+INLINE_MEDIA = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".svg", ".mp3", ".m4a", ".ogg", ".wav", ".mp4", ".webm"}
 
 
 def _get(con, table, id_):
@@ -72,7 +74,7 @@ def list_systems(course_id: int | None = None, all: bool = False, user=Depends(g
         course_id = course_id or active_course_id(con, user)
         if not course_id:
             return []
-        require_view(con, user, course_id)
+        view_or_preview(con, user, course_id)
         systems = rows_to_list(con.execute("SELECT * FROM systems WHERE course_id=? ORDER BY position, id", (course_id,)))
     stats = system_stats(con, user["id"])
     topic_counts = {
@@ -110,9 +112,24 @@ def create_system(data: SystemIn, user=Depends(get_current_user), con=Depends(ge
 
 @router.get("/api/systems/{system_id}")
 def get_system(system_id: int, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
-    course = view_system(con, user, system_id)
+    course, preview = view_or_preview(con, user, course_of_system(con, system_id))
     s = dict(_get(con, "systems", system_id))
-    s["course"] = {"id": course["id"], "title": course["title"], "icon": course["icon"], "visibility": course["visibility"]}
+    s["course"] = {"id": course["id"], "title": course["title"], "icon": course["icon"], "visibility": course["visibility"],
+                   "join_policy": course["join_policy"] or "open"}
+    if preview:
+        # Locked course: the roadmap's shape (subtopic names, levels, card counts) and how much material there is.
+        path = system_path(con, user, system_id)
+        keep = ("id", "name", "name_en", "icon", "skdi", "unit", "kind", "position", "stats")
+        s["topics"] = [{k: t[k] for k in keep if k in t} | {"status": "locked", "peers": []} for t in path]
+        s["preview"] = True
+        s["perms"] = {p: False for p in perms_dict(con, user, course)}
+        s["can_edit"] = False
+        s["counts"] = {k: con.execute(f"SELECT COUNT(*) FROM {table} WHERE system_id=? AND topic_id IS NULL AND private_to IS NULL", (system_id,)).fetchone()[0]
+                       for k, table in (("notes", "notes"), ("guidelines", "resources"), ("videos", "videos"))}
+        s["notes"], s["resources"], s["videos"] = [], [], []
+        s["stats"] = dict(ZERO)
+        s["next_topic_id"] = None
+        return s
     s["perms"] = perms_dict(con, user, course)
     s["can_edit"] = s["perms"]["cards"]
     path = system_path(con, user, system_id)
@@ -135,6 +152,8 @@ def get_system(system_id: int, user=Depends(get_current_user), con=Depends(get_d
     s["stats"] = agg
     nt = next_topic(path)
     s["next_topic_id"] = nt["id"] if nt else None
+    from .quiz import topic_quiz
+    s["quiz"] = topic_quiz(con, user, course, system_id, path)
     return s
 
 
@@ -246,7 +265,7 @@ def get_topic(topic_id: int, user=Depends(get_current_user), con=Depends(get_db,
         for r in con.execute(
             "SELECT c.category, COUNT(*) total, SUM(CASE WHEN p.card_id IS NULL OR p.state='new' THEN 1 ELSE 0 END) new "
             "FROM cards c LEFT JOIN card_progress p ON p.card_id=c.id AND p.user_id=? "
-            "WHERE c.topic_id=? AND COALESCE(p.suspended,0)=0 GROUP BY c.category",
+            "WHERE c.topic_id=? AND COALESCE(p.suspended,0)=0 AND c.disabled=0 GROUP BY c.category",
             (user["id"], topic_id),
         )
     }
@@ -759,7 +778,9 @@ def upload_media(file: UploadFile = File(...), user=Depends(get_current_user)):
     ext = os.path.splitext(file.filename or "")[1].lower()
     if ext not in (".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".mp3", ".m4a", ".ogg", ".wav", ".mp4", ".webm"):
         raise HTTPException(400, "file_type_not_allowed")
-    data = file.file.read()
+    data = file.file.read(MEDIA_MAX + 1)
+    if len(data) > MEDIA_MAX:
+        raise HTTPException(413, "file_too_large")
     name = hashlib.sha1(data).hexdigest()[:20] + ext
     path = os.path.join(MEDIA_DIR, name)
     if not os.path.exists(path):
@@ -775,9 +796,15 @@ def get_media(name: str, user=Depends(get_current_user)):
     path = os.path.join(MEDIA_DIR, name)
     if not os.path.exists(path):
         raise HTTPException(404, "not_found")
-    headers = {"Cache-Control": "private, max-age=31536000, immutable"}
-    if name.lower().endswith(".svg"):
-        headers["Content-Security-Policy"] = "script-src 'none'"
+    headers = {"Cache-Control": "private, max-age=31536000, immutable", "X-Content-Type-Options": "nosniff"}
+    ext = os.path.splitext(name.lower())[1]
+    if ext == ".svg":
+        headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; sandbox"
+    if ext not in INLINE_MEDIA:
+        # Anything else from an imported deck (e.g. .html, .js) is only ever downloaded, never opened as a page
+        # on this site, where it could act with the viewer's login.
+        return FileResponse(path, media_type="application/octet-stream", headers=headers, filename=name,
+                            content_disposition_type="attachment")
     return FileResponse(path, headers=headers)
 
 

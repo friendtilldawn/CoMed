@@ -60,10 +60,26 @@ def pb_fields(buf: bytes):
         yield field, wt, val
 
 
+MAX_MEDIA_FILE = 200 * 1024 * 1024        # one picture/sound after decompressing
+MAX_COLLECTION = 3 * 1024 * 1024 * 1024   # the card database after decompressing
+
+
 def _zstd_bytes(data: bytes) -> bytes:
     if not data.startswith(ZSTD_MAGIC):
         return data
-    return zstandard.ZstdDecompressor().stream_reader(io.BytesIO(data)).read()
+    out = zstandard.ZstdDecompressor().stream_reader(io.BytesIO(data)).read(MAX_MEDIA_FILE + 1)
+    if len(out) > MAX_MEDIA_FILE:  # a "zip bomb": tiny file that unpacks to gigabytes
+        raise ValueError("deck_too_large")
+    return out
+
+
+def _copy_capped(src, dst, limit=MAX_COLLECTION):
+    total = 0
+    while chunk := src.read(1024 * 1024):
+        total += len(chunk)
+        if total > limit:
+            raise ValueError("deck_too_large")
+        dst.write(chunk)
 
 
 # ------------------------------------------------------------------ template rendering
@@ -200,14 +216,15 @@ class AnkiPackage:
                     self.latest = True
         if "collection.anki21b" in self.names:
             self.latest = True
-            with self.zf.open("collection.anki21b") as src, open(out, "wb") as dst:
-                zstandard.ZstdDecompressor().copy_stream(src, dst)
+            with self.zf.open("collection.anki21b") as src, open(out, "wb") as dst, \
+                    zstandard.ZstdDecompressor().stream_reader(src) as unz:
+                _copy_capped(unz, dst)
         elif "collection.anki21" in self.names:
             with self.zf.open("collection.anki21") as src, open(out, "wb") as dst:
-                shutil.copyfileobj(src, dst)
+                _copy_capped(src, dst)
         elif "collection.anki2" in self.names:
             with self.zf.open("collection.anki2") as src, open(out, "wb") as dst:
-                shutil.copyfileobj(src, dst)
+                _copy_capped(src, dst)
         else:
             raise ValueError("not_an_anki_package")
         return out

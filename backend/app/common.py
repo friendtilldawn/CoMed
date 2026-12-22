@@ -54,6 +54,11 @@ def infer_category_from_tags(tags: str, default="other"):
 
 
 # ---------------------------------------------------------------- settings
+# Cards someone can put on Home (frontend: src/components/HomeWidgets.jsx). The first five are the default set.
+HOME_WIDGETS = ("focus", "next_quiz", "continue", "quick_drills", "week",
+                "goal", "streak", "forecast", "retention", "time", "quiz_stars", "rank", "heatmap", "mastery")
+HOME_DEFAULT = HOME_WIDGETS[:5]
+
 DEFAULT_SETTINGS = {
     "batch_size": 7,  # cards per "study from zero" batch
     "daily_new_limit": 30,
@@ -80,6 +85,8 @@ DEFAULT_SETTINGS = {
     # focus: courses pushed to the top of Home and first in mixed study sessions
     "focus_course_ids": [],
     "focus_bundle_id": 0,
+    # Home: which cards show under "Cards due now", in order ([] = the default set)
+    "home_widgets": [],
     "swipe_rate": True,  # touchscreens: swipe the card to answer
     "skdi_first": True,  # roadmaps and Learn go SKDI 4 → 3A/3B → 2 → 1 (study rule)
 }
@@ -164,6 +171,10 @@ def clean_settings(incoming: dict, keys=None) -> dict:
         if (keys is None and k in STUDY_RULE_KEYS) or (keys is not None and k not in keys):
             continue
         v = incoming[k]
+        if k == "home_widgets":
+            if isinstance(v, list):
+                out[k] = [w for i, w in enumerate(v) if isinstance(w, str) and w in HOME_WIDGETS and w not in v[:i]][:30]
+            continue
         if isinstance(default, list):
             continue  # set through their own endpoints (e.g. /api/focus)
         try:
@@ -221,6 +232,12 @@ def study_date(ts: int, settings) -> str:
     hour = int(settings.get("day_start_hour", 4))
     d = datetime.fromtimestamp(ts, tz) - timedelta(hours=hour)
     return d.date().isoformat()
+
+
+def study_date_sql(col: str, settings) -> str:
+    """SQL for study_date(): the local calendar day minus the day-start hour (fixed UTC offset of now)."""
+    off = int(datetime.now(user_tz(settings)).utcoffset().total_seconds()) - 3600 * int(settings.get("day_start_hour", 4))
+    return f"date({col} + {off}, 'unixepoch')"
 
 
 def today_date(settings) -> str:

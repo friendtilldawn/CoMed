@@ -136,7 +136,7 @@ export default function Layout() {
           <span className="sb-goal-ring" style={{ '--p': goalPct }}><Icon name="target" size={16} /></span>
           <span className="sb-goal-text">
             <b>{t('today_goal')}</b>
-            <span className="small muted">{counts.reviews_today}/{counts.daily_goal} {t('cards_short')}</span>
+            <span className="small muted">{counts.reviews_today}/{counts.daily_goal} {t('answers_short')}</span>
             <span className="sb-goal-bar"><i style={{ width: `${goalPct * 100}%` }} /></span>
           </span>
         </Link>

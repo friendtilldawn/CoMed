@@ -24,7 +24,7 @@ FORMAT = "comed-deck"
 VERSION = 1
 KINDS = ("disease", "skill", "physiology")
 NOTE_KINDS = ("full", "summary")
-RESOURCE_KINDS = ("guideline", "textbook", "article", "other")
+RESOURCE_KINDS = ("guideline", "textbook", "journal", "other")  # same as the app's resource kinds
 MEDIA_EXT = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".mp3", ".m4a", ".ogg", ".wav"}
 MAX_TEXT = 100_000
 MAX_CARDS = 20_000
@@ -46,7 +46,7 @@ def detect(path: str) -> str:
     """'json' | 'comed' | 'apkg' | 'unknown' — from the content, not the file name."""
     with open(path, "rb") as f:
         head = f.read(64).lstrip(b"\xef\xbb\xbf \t\r\n")
-    if head.startswith(b"{"):
+    if head.startswith(b"{") or head.startswith(b"["):
         return "json"
     if zipfile.is_zipfile(path):
         with zipfile.ZipFile(path) as zf:
@@ -88,6 +88,8 @@ def _parse_json(raw: bytes) -> dict:
         deck = json.loads(raw.decode("utf-8-sig"))
     except (UnicodeDecodeError, json.JSONDecodeError) as e:
         raise DeckError("deck_bad_json", str(e)[:120])
+    if isinstance(deck, list):  # a bare list of quiz topics
+        deck = {"quiz": deck}
     if not isinstance(deck, dict):
         raise DeckError("deck_bad_json", "top level must be an object")
     return deck
@@ -201,7 +203,9 @@ def _quiz(v) -> list:
             raise DeckError("deck_bad_field", w)
         s = {"id": _s(qs.get("id"), f"{w}.id", 160), "name": _s(qs.get("name") or qs.get("title"), f"{w}.name", 120, True),
              "emoji": _s(qs.get("emoji") or qs.get("icon"), f"{w}.emoji", 16), "skdi": parse_skdi(qs.get("skdi")),
-             "description": _s(qs.get("description"), f"{w}.description", 2000), "questions": []}
+             "description": _s(qs.get("description"), f"{w}.description", 2000), "questions": [],
+             # the course topic this quiz belongs to (its id or name), so it's suggested once that roadmap is done
+             "topic": _s(qs.get("topic") or qs.get("subtopic") or qs.get("linked_topic"), f"{w}.topic", 160).strip()}
         for j, q in enumerate(_list(qs.get("questions"), f"{w}.questions")):
             qw = f"{w}.questions[{j}]"
             if not isinstance(q, dict):
@@ -238,9 +242,33 @@ def _quiz(v) -> list:
     return out
 
 
+def _linked_system(con, cid, ref):
+    if not ref:
+        return None
+    row = con.execute("SELECT id FROM systems WHERE course_id=? AND (ext_id=? OR lower(name)=lower(?)) ORDER BY ext_id=? DESC LIMIT 1",
+                      (cid, ref, ref, ref)).fetchone()
+    return row[0] if row else None
+
+
+def _card_refs(con, cid, refs):
+    """Cards by their deck id ("si-01"), or by CoMed card number, within this course only."""
+    out = []
+    for ext in refs:
+        row = con.execute("SELECT k.id FROM cards k JOIN topics t ON t.id=k.topic_id JOIN systems sy ON sy.id=t.system_id "
+                          "WHERE sy.course_id=? AND k.ext_id=?", (cid, ext)).fetchone()
+        if not row and str(ext).isdigit():
+            row = con.execute("SELECT k.id FROM cards k JOIN topics t ON t.id=k.topic_id JOIN systems sy ON sy.id=t.system_id "
+                              "WHERE sy.course_id=? AND k.id=?", (cid, int(ext))).fetchone()
+        if row and row[0] not in out:
+            out.append(row[0])
+    return out
+
+
 def _import_quiz(con, cid, quiz, m, stats):
     import json as _json
+    stats.setdefault("quiz_topics", {"new": 0, "updated": 0})
     for spos, s in enumerate(quiz):
+        linked = _linked_system(con, cid, s.get("topic"))
         row = None
         if s["id"]:
             row = con.execute("SELECT id FROM quiz_sets WHERE course_id=? AND ext_id=?", (cid, s["id"])).fetchone()
@@ -249,16 +277,18 @@ def _import_quiz(con, cid, quiz, m, stats):
         if row:
             set_id = row["id"]
             con.execute("UPDATE quiz_sets SET name=?, icon=COALESCE(NULLIF(?, ''), icon), skdi=COALESCE(?, skdi), "
-                        "description=CASE WHEN ?!='' THEN ? ELSE description END, ext_id=COALESCE(?, ext_id) WHERE id=?",
-                        (s["name"], s["emoji"], s["skdi"], s["description"], s["description"], s["id"] or None, set_id))
+                        "description=CASE WHEN ?!='' THEN ? ELSE description END, ext_id=COALESCE(?, ext_id), "
+                        "system_id=COALESCE(?, system_id) WHERE id=?",
+                        (s["name"], s["emoji"], s["skdi"], s["description"], s["description"], s["id"] or None, linked, set_id))
+            stats["quiz_topics"]["updated"] += 1
         else:
-            set_id = con.execute("INSERT INTO quiz_sets(course_id, name, icon, skdi, description, position, ext_id, created_at) VALUES (?,?,?,?,?,?,?,?)",
+            set_id = con.execute("INSERT INTO quiz_sets(course_id, name, icon, skdi, description, position, ext_id, system_id, created_at) "
+                                 "VALUES (?,?,?,?,?,?,?,?,?)",
                                  (cid, s["name"], s["emoji"], s["skdi"], s["description"],
-                                  next_position(con, "quiz_sets", "course_id=?", (cid,)), s["id"] or _new_id(s["name"]), now())).lastrowid
+                                  next_position(con, "quiz_sets", "course_id=?", (cid,)), s["id"] or _new_id(s["name"]), linked, now())).lastrowid
+            stats["quiz_topics"]["new"] += 1
         for qpos, q in enumerate(s["questions"]):
-            cards = [r[0] for ext in q["cards"] for r in con.execute(
-                "SELECT k.id FROM cards k JOIN topics t ON t.id=k.topic_id JOIN systems sy ON sy.id=t.system_id "
-                "WHERE sy.course_id=? AND k.ext_id=?", (cid, ext))]
+            cards = _card_refs(con, cid, q["cards"])
             notes = [r[0] for title in q["notes"] for r in con.execute("SELECT id FROM notes WHERE course_id=? AND title=? AND private_to IS NULL", (cid, title))]
             opts = _json.dumps([{"key": "ABCDE"[i], "text": m.rewrite(o)} for i, o in enumerate(q.get("options", []))], ensure_ascii=False)
             answer = q["answer"] if q["type"] == "mcq" else _json.dumps(q["answers"], ensure_ascii=False)
@@ -293,6 +323,7 @@ def _resources(v, where):
     out = []
     for i, r in enumerate(_list(v, f"{where}.resources")):
         kind = (r.get("kind") or "guideline").lower()
+        kind = {"article": "journal", "paper": "journal", "book": "textbook"}.get(kind, kind)
         year = r.get("year")
         out.append({"kind": kind if kind in RESOURCE_KINDS else "other", "title": _s(r.get("title"), f"{where}.resources[{i}].title", 300, True),
                     "organization": _s(r.get("organization"), "organization", 200), "year": int(year) if str(year or "").isdigit() else None,
@@ -360,8 +391,16 @@ class _Media:
 def import_deck(con, user, deck: dict, media: dict | None = None, mode: str = "course", course_id: int | None = None,
                 dry_run: bool = False) -> dict:
     """mode 'course': create the course, or update the one with the same course id that you can edit.
-    mode 'into': put the deck's subtopics into an existing course (course_id) you can edit."""
+    mode 'into': put the deck's subtopics into an existing course (course_id) you can edit.
+    mode 'quiz': only the quiz topics and questions, into an existing course whose quiz you can edit
+    (the file can be a whole deck, {"quiz": [...]}, or just the list of quiz topics)."""
     from .perms import can_edit, get_course
+    if mode == "quiz":
+        if isinstance(deck, list):
+            deck = {"quiz": deck}
+        if not isinstance(deck, dict) or not deck.get("quiz"):
+            raise DeckError("deck_no_quiz", "quiz")
+        deck = {"version": deck.get("version"), "course": {"name": "quiz"}, "quiz": deck["quiz"]}
     d = validate(deck)
     stats = {k: {"new": 0, "updated": 0} for k in ("subtopics", "topics", "cards")}
     warnings = []
@@ -369,9 +408,9 @@ def import_deck(con, user, deck: dict, media: dict | None = None, mode: str = "c
     try:
         c = d["course"]
         course = None
-        if mode == "into":
+        if mode in ("into", "quiz"):
             course = get_course(con, course_id) if course_id else None
-            if not course or not can_edit(con, user, course):
+            if not course or not can_edit(con, user, course, "quiz" if mode == "quiz" else "cards"):
                 raise DeckError("course_not_editable")
         elif c["id"]:
             for row in con.execute("SELECT * FROM courses WHERE ext_id=? ORDER BY (owner_id=?) DESC, id", (c["id"], user["id"])):
@@ -397,7 +436,7 @@ def import_deck(con, user, deck: dict, media: dict | None = None, mode: str = "c
         m = _Media(media or {}, write=not dry_run, con=con, course_id=cid)
         if mode == "course":
             _materials(con, None, None, c, m, course_id=cid)
-        for spos, st in enumerate(d["subtopics"]):
+        for spos, st in enumerate(d["subtopics"] if mode != "quiz" else []):
             sid = _upsert_subtopic(con, cid, st, spos, mode, course_icon, stats)
             _materials(con, sid, None, st, m)
             for tpos, tp in enumerate(st["roadmap"]):
@@ -642,6 +681,10 @@ def export_course(con, course_id: int) -> tuple[dict, set]:
             sx["skdi"] = s["skdi"]
         if s["description"]:
             sx["description"] = s["description"]
+        if s["system_id"]:
+            sys_row = con.execute("SELECT * FROM systems WHERE id=?", (s["system_id"],)).fetchone()
+            if sys_row:
+                sx["topic"] = _ensure_ext(con, "systems", sys_row, sys_row["name"])
         sx["questions"] = []
         for q in con.execute("SELECT * FROM questions WHERE set_id=? ORDER BY position, id", (s["id"],)).fetchall():
             qx = {"id": _ensure_ext(con, "questions", q, "q"), "type": q["type"], "format": q["format"], "stem": track(q["stem"])}

@@ -143,6 +143,17 @@ def roadmap(con, user, course, sets_rows=None):
     return out, endless, editor
 
 
+def topic_quiz(con, user, course, system_id, path):
+    """What to suggest once a topic's roadmap is finished: its linked quiz topics (Quiz → topic settings → linked
+    topic), with the user's stars. `done` is true when every subtopic that has cards is completed."""
+    with_cards = [t for t in path if t["stats"]["total"]]
+    done = bool(with_cards) and all(t["completed"] for t in with_cards)
+    sets, _endless, _editor = roadmap(con, user, course)
+    keep = ("id", "name", "icon", "total", "best_stars", "best_correct", "best_total", "runs", "locked", "status")
+    linked = [{k: d[k] for k in keep} for d in sets if d.get("system_id") == system_id and d["total"]]
+    return {"done": done, "sets": linked, "course_has_questions": any(d["total"] for d in sets)}
+
+
 def _require_open(con, user, s):
     c = require_view(con, user, s["course_id"])
     sets, _endless, _editor = roadmap(con, user, c)
@@ -155,7 +166,18 @@ def _require_open(con, user, s):
 # ---------------------------------------------------------------- roadmap
 @router.get("/courses/{course_id}/quiz")
 def course_quiz(course_id: int, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
-    c = require_view(con, user, course_id)
+    from ..perms import view_or_preview
+    c, preview = view_or_preview(con, user, course_id)
+    if preview:
+        # Locked course: topic names and how many questions, nothing to open.
+        sets = []
+        for s in con.execute("SELECT * FROM quiz_sets WHERE course_id=? ORDER BY position, id", (course_id,)).fetchall():
+            total = con.execute("SELECT COUNT(*) FROM questions WHERE set_id=?", (s["id"],)).fetchone()[0]
+            sets.append({"id": s["id"], "name": s["name"], "icon": s["icon"], "skdi": s["skdi"], "total": total,
+                         "correct": 0, "answered": 0, "best_stars": None, "runs": 0, "locked": bool(total),
+                         "status": "locked" if total else "empty"})
+        total = sum(x["total"] for x in sets)
+        return {"can_edit": False, "preview": True, "sets": sets, "next_id": None, "endless": {"total": total, "unlocked": False}, "subtopics": []}
     sets, endless, editor = roadmap(con, user, c)
     nxt = next((s["id"] for s in sets if s["status"] in ("new", "retry")), None)
     return {"can_edit": editor, "sets": sets, "next_id": nxt, "endless": endless,
@@ -284,9 +306,13 @@ def answer(qid: int, data: AnswerIn, user=Depends(get_current_user), con=Depends
         run = con.execute("SELECT * FROM quiz_runs WHERE id=? AND user_id=? AND finished_at IS NULL", (data.run_id, user["id"])).fetchone()
         if run and qid in loads(run["question_ids"], []):
             run_id = run["id"]
+    from .study import had_activity_today
+    from ..common import user_settings
+    from ..notify import streak_event_after_answer
+    had_today = had_activity_today(con, user["id"], user_settings(user))
     con.execute("INSERT INTO question_attempts(user_id, question_id, correct, given, answered_at, run_id) VALUES (?,?,?,?,?,?)",
                 (user["id"], qid, 1 if correct else 0, given, now(), run_id))
-    return {"correct": correct, "answer": q["answer"] if q["type"] == "mcq" else "",
+    return {"streak_event": streak_event_after_answer(con, user, had_today), "correct": correct, "answer": q["answer"] if q["type"] == "mcq" else "",
             "answers": loads(q["answer"], []) if q["type"] == "blank" else [],
             "explanation": q["explanation"], "format": q["format"], "links": _links(con, q)}
 

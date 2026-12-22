@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import { api } from '../api'
 import Icon from '../components/Icon'
+import { FocusPicker } from '../components/Focus'
 import { ConfirmButton, Field, Modal } from '../components/ui'
 import { ACCENTS } from '../theme'
 import { ThemePreview } from './Admin'
@@ -117,8 +118,8 @@ export default function Settings() {
         )}
       </Section>
 
-      <Section id="rotations" title={t('rotations')}>
-        <Rotations />
+      <Section id="focus" title={t('focus_section')}>
+        <FocusSettings />
       </Section>
 
       <Section id="notifications" title={t('notifications')}>
@@ -191,74 +192,29 @@ function PasswordForm() {
   )
 }
 
-function Rotations() {
-  const { t, lang, errorText } = useT()
-  const toast = useToast()
-  const rots = useLoad(() => api.get('/api/rotations'), [])
-  const courses = useLoad(() => api.get('/api/courses'), [])
-  const empty = { name: '', course_id: '', start_date: '', end_date: '', exam_date: '' }
-  const [f, setF] = useState(empty)
+function FocusSettings() {
+  const { t, lang } = useT()
+  const { user } = useAuth()
   const [open, setOpen] = useState(false)
-  const set = (k) => (e) => setF((x) => ({ ...x, [k]: e.target.value }))
-  const fmt = (d) => (d ? new Date(d + 'T00:00').toLocaleDateString(lang === 'id' ? 'id-ID' : 'en-GB', { day: 'numeric', month: 'short' }) : '–')
-
-  const save = async () => {
-    try {
-      await api.post('/api/rotations', { ...f, course_id: f.course_id ? Number(f.course_id) : null })
-      setF(empty)
-      setOpen(false)
-      rots.reload()
-    } catch (e) {
-      toast(errorText(e), 'error')
-    }
-  }
-  const activate = async (r) => {
-    await api.patch(`/api/rotations/${r.id}`, { active: !r.active })
-    rots.reload()
-  }
-  const remove = async (r) => {
-    await api.del(`/api/rotations/${r.id}`)
-    rots.reload()
-  }
-
+  const courses = useLoad(() => api.get('/api/courses'), [])
+  const st = user.settings || {}
+  const ids = st.focus_course_ids || []
+  const fmt = (d) => (d ? new Date(d + 'T00:00').toLocaleDateString(lang === 'id' ? 'id-ID' : 'en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : null)
+  const picked = ids.map((id) => (courses.data || []).find((c) => c.id === id)).filter(Boolean)
   return (
     <div className="stack">
-      <p className="small muted">{t('rotations_hint')}</p>
-      <ul className="rot-list">
-        {(rots.data || []).map((r) => (
-          <li key={r.id} className={r.active ? 'active' : ''}>
-            <span className="rot-icon">{r.course?.icon || '🏥'}</span>
-            <div className="rot-body">
-              <b>{r.name}</b>
-              <span className="small muted">
-                {fmt(r.start_date)} – {fmt(r.end_date)}{r.exam_date ? ` · ${t('exam')}: ${fmt(r.exam_date)}` : ''}
-              </span>
-            </div>
-            <button className={`btn btn-small ${r.active ? 'btn-primary' : 'btn-ghost'}`} onClick={() => activate(r)}>
-              {r.active ? t('active') : t('set_active')}
-            </button>
-            <ConfirmButton className="icon-btn btn-danger" onConfirm={() => remove(r)}><Icon name="trash" size={18} /></ConfirmButton>
-          </li>
-        ))}
-      </ul>
-      <button className="btn btn-ghost" onClick={() => setOpen(true)}><Icon name="plus" size={18} /> {t('add_rotation')}</button>
-      <Modal open={open} onClose={() => setOpen(false)} title={t('add_rotation')}
-        footer={<button className="btn btn-primary" disabled={!f.name.trim()} onClick={save}>{t('save')}</button>}>
-        <div className="form">
-          <Field label={t('rotation_name')}><input value={f.name} onChange={set('name')} placeholder="Stase Ilmu Penyakit Dalam" autoFocus /></Field>
-          <Field label={t('linked_system')} hint={t('linked_system_hint')}>
-            <select value={f.course_id} onChange={set('course_id')}>
-              <option value="">—</option>
-              {(courses.data || []).map((c) => <option key={c.id} value={c.id}>{c.icon} {c.title}</option>)}
-            </select>
-          </Field>
-          <div className="form-row">
-            <Field label={t('start_date')}><input type="date" value={f.start_date} onChange={set('start_date')} /></Field>
-            <Field label={t('end_date')}><input type="date" value={f.end_date} onChange={set('end_date')} /></Field>
-          </div>
-          <Field label={t('exam_date')}><input type="date" value={f.exam_date} onChange={set('exam_date')} /></Field>
+      <p className="small muted">{t('focus_settings_hint')}</p>
+      {ids.length > 0 ? (
+        <div className="panel focus-summary">
+          {st.focus_name && <b>{st.focus_name}</b>}
+          <div className="focus-summary-courses">{picked.map((c) => <span key={c.id} className="pill">{c.icon} {c.title}</span>)}</div>
+          {(st.focus_start || st.focus_end || st.focus_exam) && (
+            <span className="small muted">{[fmt(st.focus_start), fmt(st.focus_end)].filter(Boolean).join(' – ')}{st.focus_exam ? ` · ${t('exam')}: ${fmt(st.focus_exam)}` : ''}</span>
+          )}
         </div>
-      </Modal>
+      ) : <p className="muted">{t('no_focus')}</p>}
+      <button className="btn btn-ghost" onClick={() => setOpen(true)}><Icon name="target" size={18} /> {ids.length ? t('change_focus') : t('set_focus')}</button>
+      <FocusPicker open={open} onClose={() => setOpen(false)} />
     </div>
   )
 }

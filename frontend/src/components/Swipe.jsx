@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useAuth, useT } from '../context'
 
-export const RATING_EMOJI = { 1: '😵', 2: '😓', 3: '🙂', 4: '🤩' }
+export const RATING_EMOJI = { 1: '❌', 2: '😓', 3: '🙂', 4: '🤩' }
 const DIR_RATING = { left: 1, down: 2, right: 3, up: 4 }
 const RATING_KEY = { 1: 'again', 2: 'hard', 3: 'good', 4: 'easy' }
 const COMMIT = 90 // px

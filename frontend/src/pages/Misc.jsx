@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { api } from '../api'
 import Icon from '../components/Icon'
+import { AiPromptButton } from '../components/AiPrompt'
 import { ResourceList, VideoList } from '../components/Resources'
 import { Bar, CategoryChip, Empty, ErrorBox, Field, Spinner, Tabs } from '../components/ui'
 import { useAuth, useLoad, useT, useToast } from '../context'
@@ -360,14 +361,6 @@ export function ImportPage() {
       setBusy(false)
     }
   }
-  const copyPrompt = async () => {
-    try {
-      await navigator.clipboard.writeText(t('deck_ai_prompt'))
-      toast(t('copied'))
-    } catch {
-      window.prompt(t('copy_this'), t('deck_ai_prompt'))
-    }
-  }
   const resultLink = result && (result.course_id ? `/courses/${result.course_id}` : courseId ? `/courses/${courseId}` : null)
   const modes = isDeck ? ['course', 'into'] : ['course', 'auto', 'system', 'topic']
   const modeKey = (m) => (isDeck ? `deck_mode_${m}` : `mode_${m}`)
@@ -457,7 +450,7 @@ export function ImportPage() {
         <p className="small">{t('deck_format_text')}</p>
         <div className="row-actions">
           <a className="btn btn-ghost btn-small" href="/example-deck.json" download><Icon name="download" size={16} /> {t('deck_example')}</a>
-          <button className="btn btn-ghost btn-small" onClick={copyPrompt}><Icon name="copy" size={16} /> {t('deck_copy_prompt')}</button>
+          <AiPromptButton kind="deck" label={t('deck_copy_prompt')} />
         </div>
         <p className="small muted">{t('other_ways_text')}</p>
       </div>

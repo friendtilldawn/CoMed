@@ -4,6 +4,7 @@ import { api, qs } from '../api'
 import CardEditor from '../components/CardEditor'
 import { ReportDialog } from '../components/Reports'
 import Icon from '../components/Icon'
+import { QuizAfterLearn } from '../components/TopicQuiz'
 import { captureStreak, StreakCelebration } from '../components/Celebrate'
 import { RATING_EMOJI, SwipeCard, SwipeTutorial, useSwipeEnabled } from '../components/Swipe'
 import { HighlighterButton, HlHtml, prefetchHighlights, useHighlighter } from '../components/Highlights'
@@ -103,7 +104,7 @@ function RevealBar({ onReveal, label }) {
   )
 }
 
-function CardTools({ card, onEdited, onFlag, onSkip, reportRef }) {
+function CardTools({ card, onEdited, onFlag, onSkip, onHidden, reportRef }) {
   const { t } = useT()
   const [editing, setEditing] = useState(false)
   const [reporting, setReporting] = useState(false)
@@ -113,7 +114,7 @@ function CardTools({ card, onEdited, onFlag, onSkip, reportRef }) {
       <button className="icon-btn" onClick={() => setReporting(true)} aria-label={t('flag_card')} title={`${t('flag_card')} (R)`}>
         <Icon name="flag" />
       </button>
-      <ReportDialog card={card} open={reporting} onClose={() => setReporting(false)} />
+      <ReportDialog card={card} open={reporting} onClose={() => setReporting(false)} onHidden={onHidden} />
       {onSkip && (
         <button className="icon-btn" onClick={onSkip} aria-label={t('skip_card')} title={`${t('skip_card')} (S)`}>
           <Icon name="fastforward" />
@@ -302,7 +303,8 @@ export function LearnSession() {
         <div className="done-card">
           <span className="done-icon"><Icon name={phase === 'limit' ? 'calendar' : 'check'} size={34} /></span>
           <h1>{phase === 'limit' ? t('daily_limit_reached') : t('no_new_cards')}</h1>
-          <p className="muted">{phase === 'limit' ? t('daily_limit_hint') : t('no_new_cards_hint')}</p>
+          <p className="muted">{phase === 'limit' ? t('daily_limit_hint') : data?.focus_done ? t('focus_done_hint') : t('no_new_cards_hint')}</p>
+          {phase === 'empty' && <QuizAfterLearn systemId={sp.get('system_id') || data?.scope?.topic?.system_id} />}
           <div className="row-actions center">
             {phase === 'limit' && <button className="btn btn-primary" onClick={() => load(true, true)}>{t('learn_anyway')}</button>}
             <Link className="btn btn-ghost" to="/study/review">{t('nav_review')}</Link>
@@ -359,6 +361,7 @@ export function LearnSession() {
             </div>
           )}
           <p className="small muted">{t('learned_cards_return')}</p>
+          {more === 0 && <QuizAfterLearn systemId={cards[0]?.system_id} />}
           <div className="row-actions center">
             {more > 0 && <button className="btn btn-primary" onClick={() => load(false, true)}>{t('next_batch', { n: Math.min(size, more) })}</button>}
             <button className="btn btn-ghost" onClick={exit}>{t('finish')}</button>
@@ -374,7 +377,7 @@ export function LearnSession() {
     <div className="study">
       <StudyTop onExit={exit} done={doneCount} total={total} label={phase === 'read' ? `${idx + 1}/${cards.length}` : `${queue.length}`}>
         {current && <HighlighterButton />}
-        {current && <CardTools card={current} onEdited={setCurrent} onFlag={flag} onSkip={skip} reportRef={reportRef} />}
+        {current && <CardTools card={current} onEdited={setCurrent} onFlag={flag} onSkip={skip} onHidden={() => dropCard(current)} reportRef={reportRef} />}
       </StudyTop>
       <div className="stage">
         {phase === 'read' && (
@@ -547,7 +550,7 @@ export function ReviewSession() {
           <Icon name="undo" />
         </button>
         <HighlighterButton />
-        <CardTools card={current} onEdited={setCurrent} onFlag={flag} onSkip={skip} reportRef={reportRef} />
+        <CardTools card={current} onEdited={setCurrent} onFlag={flag} onSkip={skip} onHidden={() => dropCard(current)} reportRef={reportRef} />
       </StudyTop>
       <div className="stage">
         <SwipeCard enabled={swipe && !hl.mode} armed={revealed} onTap={() => setRevealed(true)} onSwipe={grade} resetKey={`${current.id}-${stats.done}-${revealed}`}>

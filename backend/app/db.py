@@ -151,6 +151,7 @@ CREATE TABLE IF NOT EXISTS card_progress (
   PRIMARY KEY (user_id, card_id)
 );
 CREATE INDEX IF NOT EXISTS idx_progress_due ON card_progress(user_id, state, due);
+CREATE INDEX IF NOT EXISTS idx_progress_card ON card_progress(card_id);
 
 -- Quiz: each course has its own roadmap of quiz topics ("Stroke", "Epilepsi"...), each holding
 -- clinical questions: case vignettes with options A–E ("mcq") or fill-in-the-blank ("blank").
@@ -193,6 +194,7 @@ CREATE TABLE IF NOT EXISTS question_attempts (
   answered_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_attempts_user ON question_attempts(user_id, question_id, answered_at);
+CREATE INDEX IF NOT EXISTS idx_attempts_time ON question_attempts(user_id, answered_at);
 
 -- Problems with a card: "report" (anyone, goes to the people who can edit it) or "edit" (an editor's own to-do).
 CREATE TABLE IF NOT EXISTS card_reports (
@@ -478,6 +480,17 @@ def now() -> int:
     return int(time.time())
 
 
+def optimize(full: bool = False):
+    """Keep the query planner's statistics fresh (wrong stats once made a page 20x slower).
+    full=True runs ANALYZE (startup, well under a second even on a big database); otherwise PRAGMA optimize."""
+    con = connect()
+    try:
+        con.execute("ANALYZE" if full else "PRAGMA optimize")
+        con.commit()
+    finally:
+        con.close()
+
+
 def connect() -> sqlite3.Connection:
     con = sqlite3.connect(DB_PATH, timeout=30, check_same_thread=False)
     con.row_factory = sqlite3.Row
@@ -485,6 +498,11 @@ def connect() -> sqlite3.Connection:
     con.execute("PRAGMA busy_timeout = 30000")
     # Overwrite deleted content (e.g. unsent messages) with zeros instead of leaving it in free pages.
     con.execute("PRAGMA secure_delete = ON")
+    # Speed: WAL makes NORMAL sync safe against corruption (a power cut can lose only the last moment);
+    # a 16 MB page cache and in-memory temp tables keep sorting/grouping off the disk.
+    con.execute("PRAGMA synchronous = NORMAL")
+    con.execute("PRAGMA cache_size = -16000")
+    con.execute("PRAGMA temp_store = MEMORY")
     return con
 
 
@@ -558,9 +576,35 @@ def init_db():
             ("question_attempts", "run_id", "INTEGER"),  # answered as part of a starred quiz run
             ("resources", "private_to", "INTEGER"),
             ("videos", "private_to", "INTEGER"),
+            ("cards", "disabled", "INTEGER NOT NULL DEFAULT 0"),  # turned off for the whole course by an editor
+            ("cards", "disabled_by", "INTEGER"),
+            ("cards", "disabled_at", "INTEGER"),
+            ("cards", "disabled_note", "TEXT"),
+            ("courses", "price_text", "TEXT"),   # selling a code-locked course: "Rp 99.000", "Gratis untuk angkatan 2022"
+            ("courses", "buy_url", "TEXT"),      # where to buy a code (payment page, WhatsApp, form)
+            ("courses", "buy_label", "TEXT"),
+            ("courses", "sales_pitch", "TEXT"),  # Markdown "what's inside" shown to people previewing
         ):
             if col not in _columns(con, table):
                 con.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
+        if get_meta(con, "focus_merged") is None and "course_id" in _columns(con, "rotations"):
+            # Rotations and Focus became one thing: an active rotation becomes the focus (course, name, dates).
+            import json as _json
+            for r in con.execute("SELECT r.*, u.settings AS us FROM rotations r JOIN users u ON u.id=r.user_id WHERE r.active=1 "
+                                 "ORDER BY r.id").fetchall():
+                st = _json.loads(r["us"] or "{}")
+                ids = [int(x) for x in st.get("focus_course_ids") or [] if str(x).isdigit()]
+                if r["course_id"] and r["course_id"] not in ids:
+                    ids = [r["course_id"], *ids]
+                if not ids:
+                    continue
+                st["focus_course_ids"] = ids
+                st.setdefault("focus_name", r["name"])
+                st.setdefault("focus_start", r["start_date"])
+                st.setdefault("focus_end", r["end_date"])
+                st.setdefault("focus_exam", r["exam_date"])
+                con.execute("UPDATE users SET settings=? WHERE id=?", (_json.dumps(st, ensure_ascii=False), r["user_id"]))
+            set_meta(con, "focus_merged", "1")
         if get_meta(con, "grants_seeded") is None:
             # Editors used to edit every featured course. Keep that as an explicit, removable grant.
             for (cid,) in con.execute("SELECT id FROM courses WHERE visibility='featured'").fetchall():

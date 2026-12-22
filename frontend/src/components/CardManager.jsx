@@ -84,7 +84,8 @@ export function PasteModal({ open, onClose, topicId, onSaved }) {
 }
 
 function stateLabel(card, t, lang) {
-  if (card.suspended) return { text: t('suspended'), cls: 'st-susp' }
+  if (card.disabled) return { text: t('turned_off'), cls: 'st-susp' }
+  if (card.suspended) return { text: t('hidden_short'), cls: 'st-susp' }
   if (card.state === 'new') return { text: t('state_new'), cls: 'st-new' }
   const now = Date.now() / 1000
   if (card.due <= now) return { text: t('due'), cls: 'st-due' }

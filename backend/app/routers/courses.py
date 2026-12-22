@@ -89,6 +89,10 @@ class CourseIn(BaseModel):
     auto_enroll: bool | None = None
     join_policy: str | None = None
     new_join_code: bool | None = None  # make a fresh code (old one stops working)
+    price_text: str | None = None
+    buy_url: str | None = None           # https://…, mailto:…, or a phone number (becomes a WhatsApp link)
+    buy_label: str | None = None
+    sales_pitch: str | None = None
 
 
 class JoinIn(BaseModel):
@@ -137,15 +141,20 @@ def create_course(data: CourseIn, user=Depends(get_current_user), con=Depends(ge
 @router.get("/courses/{course_id}")
 def get_course_detail(course_id: int, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     c = get_course(con, course_id)
+    from .content import list_systems
     if not can_view(con, user, c):
         if not is_listed(c):
             raise HTTPException(404, "not_found")
-        # Code-only or closed: show the listing so people can ask for the code, nothing more.
+        # Code-only or closed: a preview of the structure (topics, roadmap sizes, how much material), no content.
         row = _fetch(con, user, "c.id=:cid", {"cid": course_id})[0]
         d = _view(con, user, row, _active(con, user))
-        d["systems"] = []
+        d["preview"] = True
+        d["systems"] = list_systems(course_id=course_id, all=False, user=user, con=con)
+        d["materials"] = {k: con.execute(f"SELECT COUNT(*) FROM {table} WHERE course_id=? AND private_to IS NULL", (course_id,)).fetchone()[0]
+                          for k, table in (("notes", "notes"), ("guidelines", "resources"), ("videos", "videos"))}
+        d["quiz_questions"] = con.execute("SELECT COUNT(*) FROM questions q JOIN quiz_sets s ON s.id=q.set_id WHERE s.course_id=?",
+                                          (course_id,)).fetchone()[0]
         return d
-    from .content import list_systems
     row = _fetch(con, user, "c.id=:cid", {"cid": course_id})[0]
     d = _view(con, user, row, _active(con, user))
     d["systems"] = list_systems(course_id=course_id, all=False, user=user, con=con)
@@ -192,6 +201,16 @@ def update_course(course_id: int, data: CourseIn, user=Depends(get_current_user)
             _create_codes(con, course_id, user["id"], max_uses=None, expires_days=None)
         elif policy == "code" and not _active_codes(con, course_id):
             _create_codes(con, course_id, user["id"], max_uses=None, expires_days=None)
+    sales = {k: getattr(data, k) for k in ("price_text", "buy_url", "buy_label", "sales_pitch") if getattr(data, k) is not None}
+    if sales:
+        if not _can_manage(user, get_course(con, course_id)):
+            raise HTTPException(403, "forbidden")
+        if "buy_url" in sales:
+            sales["buy_url"] = _clean_buy_url(sales["buy_url"], c["title"])
+        limits = {"price_text": 60, "buy_label": 40, "sales_pitch": 4000}
+        for k, v in sales.items():
+            v = (v or "").strip()[:limits.get(k, 600)]
+            con.execute(f"UPDATE courses SET {k}=? WHERE id=?", (v or None, course_id))
     if data.auto_enroll is not None:
         if not user["is_admin"]:
             raise HTTPException(403, "forbidden")
@@ -229,13 +248,31 @@ def join(course_id: int, data: JoinIn | None = None, user=Depends(get_current_us
         given = _norm_code(data.code if data else None)
         if not given:
             raise HTTPException(403, "join_code_required")
-        _redeem(con, user, _find_code(con, given, course_id))
+        _redeem_guarded(con, user, given, course_id)
     enroll(con, user["id"], course_id, share=user_settings(user).get("share_progress_default"))
     return {"ok": True}
 
 
 # ------------------------------------------------------------------ join codes
 CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"  # no 0/O or 1/I/L
+
+
+def _clean_buy_url(v: str, title: str) -> str:
+    """Only links that open somewhere safe: http(s), mailto, or a phone number turned into a WhatsApp chat."""
+    import re
+    from urllib.parse import quote
+    v = (v or "").strip()
+    if not v:
+        return ""
+    digits = re.sub(r"[\s\-().]", "", v)
+    if re.fullmatch(r"\+?\d{8,15}", digits):
+        num = digits.lstrip("+")
+        if num.startswith("0"):
+            num = "62" + num[1:]  # Indonesian local number
+        return f"https://wa.me/{num}?text=" + quote(f"Halo, saya mau beli kode akses kursus \"{title}\" di CoMed.")
+    if re.match(r"(?i)^(https?://|mailto:)[^\s<>\"']+$", v):
+        return v[:600]
+    raise HTTPException(400, "invalid_buy_url")
 
 
 class CodesIn(BaseModel):
@@ -259,7 +296,7 @@ def _create_codes(con, course_id, user_id, max_uses=1, expires_days=7, note="", 
     max_uses = None if not max_uses else max(1, min(1000, int(max_uses)))
     expires = now() + int(expires_days) * 86400 if expires_days else None
     made = []
-    for _ in range(max(1, min(50, int(count or 1)))):
+    for _ in range(max(1, min(200, int(count or 1)))):
         for _try in range(20):
             raw = "".join(secrets.choice(CODE_ALPHABET) for _ in range(8))
             code = f"{raw[:4]}-{raw[4:]}"
@@ -276,6 +313,17 @@ def _find_code(con, given, course_id=None):
     if not row or (course_id is not None and row["course_id"] != course_id):
         raise HTTPException(403, "join_code_wrong")
     return row
+
+
+def _redeem_guarded(con, user, given, course_id):
+    """Look up and use a code; 20 wrong codes an hour per person is the limit (stops guessing)."""
+    from ..throttle import check, hit
+    check("join-code", user["id"], limit=20, window=3600)
+    try:
+        _redeem(con, user, _find_code(con, given, course_id))
+    except HTTPException:
+        hit("join-code", user["id"])
+        raise
 
 
 def _redeem(con, user, code):
@@ -327,6 +375,50 @@ def list_join_codes(course_id: int, user=Depends(get_current_user), con=Depends(
     return rows
 
 
+@router.get("/courses/{course_id}/join-codes/summary")
+def join_code_summary(course_id: int, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
+    """For selling: how many codes exist, how many were redeemed, and joins per week (last 8 weeks)."""
+    _manageable(con, user, course_id)
+    t = now()
+    rows = con.execute("SELECT * FROM course_join_codes WHERE course_id=?", (course_id,)).fetchall()
+    st = {"total": len(rows), "active": 0, "used": 0, "expired": 0, "revoked": 0}
+    for r in rows:
+        st[_code_status(r, t)] += 1
+    red = con.execute("SELECT r.redeemed_at FROM course_code_redemptions r JOIN course_join_codes j ON j.id=r.code_id "
+                      "WHERE j.course_id=? ORDER BY r.redeemed_at", (course_id,)).fetchall()
+    weeks = [0] * 8
+    for (ts,) in red:
+        w = (t - ts) // (7 * 86400)
+        if 0 <= w < 8:
+            weeks[7 - w] += 1
+    return {**st, "redeemed": len(red), "weeks": weeks}
+
+
+@router.get("/courses/{course_id}/join-codes.csv")
+def join_codes_csv(course_id: int, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
+    """All codes as a spreadsheet, e.g. to send one to each buyer."""
+    import csv
+    import io
+    from fastapi.responses import Response
+    c = _manageable(con, user, course_id)
+    out = io.StringIO()
+    w = csv.writer(out)
+    w.writerow(["code", "note", "status", "uses", "max_uses", "expires", "created", "used_by"])
+    t = now()
+    for r in con.execute("SELECT * FROM course_join_codes WHERE course_id=? ORDER BY id", (course_id,)).fetchall():
+        used_by = "; ".join(x[0] for x in con.execute(
+            "SELECT COALESCE(u.display_name, u.username) FROM course_code_redemptions d JOIN users u ON u.id=d.user_id "
+            "WHERE d.code_id=? ORDER BY d.redeemed_at", (r["id"],)))
+        fmt = lambda ts: datetime.utcfromtimestamp(ts).strftime("%Y-%m-%d") if ts else ""  # noqa: E731
+        note = r["note"] or ""
+        if note[:1] in ("=", "+", "-", "@"):
+            note = "'" + note  # never let a spreadsheet run a formula from a note
+        w.writerow([r["code"], note, _code_status(r, t), r["uses"], r["max_uses"] or "", fmt(r["expires_at"]), fmt(r["created_at"]), used_by])
+    name = "".join(ch for ch in c["title"] if ch.isalnum() or ch in " -_").strip().replace(" ", "-") or "course"
+    return Response("\ufeff" + out.getvalue(), media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="codes-{name}.csv"'})
+
+
 @router.post("/courses/{course_id}/join-codes")
 def create_join_codes(course_id: int, data: CodesIn, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     c = _manageable(con, user, course_id)
@@ -356,7 +448,13 @@ def join_by_code(data: JoinIn, user=Depends(get_current_user), con=Depends(get_d
     given = _norm_code(data.code)
     if not given:
         raise HTTPException(400, "join_code_required")
-    code = _find_code(con, given)
+    from ..throttle import check, hit
+    check("join-code", user["id"], limit=20, window=3600)
+    try:
+        code = _find_code(con, given)
+    except HTTPException:
+        hit("join-code", user["id"])
+        raise
     c = get_course(con, code["course_id"])
     if not is_member(con, user, c["id"]):
         if c["visibility"] == "private" or join_policy(c) == "closed":
@@ -493,9 +591,15 @@ def _week_start_ts(settings) -> int:
     return int(monday.timestamp())
 
 
+_PROG_CACHE: dict = {}
+
+
 @router.get("/courses/{course_id}/leaderboard")
-def leaderboard(course_id: int, period: str = "week", sort: str = "xp", user=Depends(get_current_user),
+def leaderboard(course_id: int, period: str = "week", sort: str = "xp", board: str = "learn", user=Depends(get_current_user),
                 con=Depends(get_db, scope="function")):
+    """board: learn (flashcard XP), quiz (best stars per quiz topic) or overall
+    (1 per card answer + 10 per star + 1 per study minute)."""
+    board = board if board in ("learn", "quiz", "overall") else "learn"
     from .auth_routes import site_settings
     require_view(con, user, course_id)
     if not site_settings(con)["leaderboards"]:
@@ -515,16 +619,29 @@ def leaderboard(course_id: int, period: str = "week", sort: str = "xp", user=Dep
     xp = {r[0]: (r[1] or 0, r[2]) for r in con.execute(
         f"SELECT l.user_id, {XP_SQL}, COUNT(*) FROM review_log l {course_join.format(col='l.card_id')} "
         f"WHERE l.user_id IN ({ph}) AND l.reviewed_at >= ? GROUP BY l.user_id", (course_id, *ids, since))}
-    prog = {r[0]: (r[1] or 0, r[2] or 0) for r in con.execute(
-        f"SELECT p.user_id, SUM(CASE WHEN p.state!='new' THEN 1 ELSE 0 END), "
-        f"SUM(CASE WHEN p.state='review' AND p.stability>={MATURE_STABILITY} THEN 1 ELSE 0 END) "
-        f"FROM card_progress p {course_join.format(col='p.card_id')} WHERE p.user_id IN ({ph}) GROUP BY p.user_id",
-        (course_id, *ids))}
+    # Cards learned / mature per person: the heaviest part on a big course, and it changes slowly,
+    # so it's kept for a minute (the board is opened often, from several places).
+    key = (course_id, tuple(sorted(ids)))
+    hit = _PROG_CACHE.get(key)
+    if hit and hit[0] > now() - 60:
+        prog = hit[1]
+    else:
+        prog = {r[0]: (r[1] or 0, r[2] or 0) for r in con.execute(
+            f"SELECT p.user_id, SUM(CASE WHEN p.state!='new' THEN 1 ELSE 0 END), "
+            f"SUM(CASE WHEN p.state='review' AND p.stability>={MATURE_STABILITY} THEN 1 ELSE 0 END) "
+            f"FROM card_progress p {course_join.format(col='p.card_id')} WHERE p.user_id IN ({ph}) GROUP BY p.user_id",
+            (course_id, *ids))}
+        if len(_PROG_CACHE) > 200:
+            _PROG_CACHE.clear()
+        _PROG_CACHE[key] = (now(), prog)
     days: dict[int, set] = {i: set() for i in ids}
-    for uid, ts in con.execute(
-            f"SELECT l.user_id, l.reviewed_at FROM review_log l {course_join.format(col='l.card_id')} "
-            f"WHERE l.user_id IN ({ph}) AND l.reviewed_at >= ?", (course_id, *ids, now() - 400 * 86400)):
-        days[uid].add(study_date(ts, settings))
+    # Distinct study days per person, worked out in SQL (reading every answer row was the slow part).
+    # (study_time already has one row per person, day and course, so this stays small at any size)
+    first_day = (date.fromisoformat(today_date(settings)) - timedelta(days=400)).isoformat()
+    for uid, d in con.execute(
+            f"SELECT DISTINCT user_id, day FROM study_time WHERE course_id=? AND user_id IN ({ph}) AND day>=?",
+            (course_id, *ids, first_day)):
+        days[uid].add(d)
     total_cards = con.execute(
         "SELECT COUNT(*) FROM cards k JOIN topics t ON t.id=k.topic_id JOIN systems s ON s.id=t.system_id WHERE s.course_id=?",
         (course_id,)).fetchone()[0]
@@ -533,6 +650,19 @@ def leaderboard(course_id: int, period: str = "week", sort: str = "xp", user=Dep
         f"SELECT user_id, SUM(seconds) FROM study_time WHERE course_id=? AND user_id IN ({ph}) AND day>=? GROUP BY user_id",
         (course_id, *ids, since_day))}
 
+    # Quiz: each topic's best run (in the period) counts; accuracy breaks ties.
+    stars: dict[int, list] = {i: [0, 0, 0, 0] for i in ids}  # stars, correct, total, topics
+    for r in con.execute(
+            f"SELECT r.user_id, r.set_id, MAX(r.stars) AS st, MAX(r.correct * 1.0 / MAX(r.total, 1)) AS acc, MAX(r.total) AS n "
+            f"FROM quiz_runs r JOIN quiz_sets q ON q.id=r.set_id WHERE q.course_id=? AND r.finished_at IS NOT NULL "
+            f"AND r.finished_at>=? AND r.user_id IN ({ph}) GROUP BY r.user_id, r.set_id", (course_id, since, *ids)):
+        a = stars[r["user_id"]]
+        a[0] += r["st"] or 0
+        a[1] += (r["acc"] or 0) * (r["n"] or 0)
+        a[2] += r["n"] or 0
+        a[3] += 1
+    quiz_total = con.execute("SELECT COUNT(*) FROM quiz_sets q WHERE q.course_id=? AND EXISTS (SELECT 1 FROM questions WHERE set_id=q.id)",
+                             (course_id,)).fetchone()[0]
     today = date.fromisoformat(today_date(settings))
 
     def streak(ds: set) -> int:
@@ -548,12 +678,19 @@ def leaderboard(course_id: int, period: str = "week", sort: str = "xp", user=Dep
         uid = m["user_id"]
         x, answers = xp.get(uid, (0, 0))
         learned, mature = prog.get(uid, (0, 0))
+        st_, qc, qt, qn = stars.get(uid, (0, 0, 0, 0))
         rows.append({
             "user_id": uid, "name": m["display_name"] or m["username"], "avatar": m["avatar"], "stage": m["stage"], "xp": int(x), "answers": answers,
+            "stars": int(st_), "quiz_accuracy": round(qc / qt, 3) if qt else None, "quiz_topics": qn,
+            "overall": int(answers) + 10 * int(st_) + int(secs.get(uid, 0)) // 60,
             "learned": int(learned), "mature": int(mature), "streak": streak(days[uid]), "seconds": int(secs.get(uid, 0)),
             "is_me": uid == user["id"], "shared": bool(m["share_progress"]),
         })
-    if sort == "time":
+    if board == "quiz":
+        rows.sort(key=lambda r: (-r["stars"], -(r["quiz_accuracy"] or 0), r["name"].lower()))
+    elif board == "overall":
+        rows.sort(key=lambda r: (-r["overall"], -r["xp"], r["name"].lower()))
+    elif sort == "time":
         rows.sort(key=lambda r: (-r["seconds"], -r["xp"], r["name"].lower()))
     else:
         rows.sort(key=lambda r: (-r["xp"], -r["learned"], r["name"].lower()))
@@ -565,8 +702,9 @@ def leaderboard(course_id: int, period: str = "week", sort: str = "xp", user=Dep
         else:
             r["rank"] = None
     me = next((r for r in rows if r["is_me"]), None)
-    return {"enabled": True, "period": period, "sort": "time" if sort == "time" else "xp", "rows": rows, "me": me, "members": len(members),
-            "shared": sum(1 for m in members if m["share_progress"]), "total_cards": total_cards}
+    return {"enabled": True, "period": period, "board": board, "sort": "time" if sort == "time" else "xp", "rows": rows, "me": me,
+            "members": len(members), "shared": sum(1 for m in members if m["share_progress"]), "total_cards": total_cards,
+            "quiz_topics": quiz_total}
 
 
 # ------------------------------------------------------------------ members (admins add or remove people)
@@ -617,14 +755,20 @@ def remove_member(course_id: int, uid: int, user=Depends(get_current_user), con=
 
 # ------------------------------------------------------------------ leaderboard at a glance (course header + Learn tab)
 @router.get("/courses/{course_id}/board-glance")
-def board_glance(course_id: int, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
-    """Your weekly rank, the top 3, and which topic other members are studying (faces on the Learn tab)."""
-    lb = leaderboard(course_id, "week", "xp", user, con)
+def board_glance(course_id: int, board: str = "learn", user=Depends(get_current_user), con=Depends(get_db, scope="function")):
+    """Your weekly rank, the top 3, and which topic other members are studying (faces on the Learn tab).
+    board=quiz: the quiz (stars) board, all time, for the card in the Quiz tab."""
+    quiz = board == "quiz"
+    lb = leaderboard(course_id, "all" if quiz else "week", "xp", "quiz" if quiz else "learn", user, con)
     if not lb.get("enabled"):
         return {"enabled": False}
     ranked = [r for r in lb["rows"] if r.get("rank")]
-    top = [{k: r[k] for k in ("user_id", "name", "avatar", "stage", "xp", "rank", "is_me")} for r in ranked[:3] if r["xp"] > 0]
+    score = "stars" if quiz else "xp"
+    top = [{k: r[k] for k in ("user_id", "name", "avatar", "stage", "xp", "stars", "rank", "is_me")} for r in ranked[:3] if r[score] > 0]
     me = lb["me"]
+    if quiz:
+        return {"enabled": True, "board": "quiz", "rank": me["rank"] if me else None, "stars": me["stars"] if me else 0,
+                "shared": bool(me and me["shared"]), "ranked": len(ranked), "top": top, "max_stars": 3 * lb["quiz_topics"]}
     # Where people are: the topic of each sharing member's latest study in this course (last 14 days).
     from .social import _block_sets, _relations
     i_blocked, blocked_me = _block_sets(con, user["id"])

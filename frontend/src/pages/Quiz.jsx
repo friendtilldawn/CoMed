@@ -3,6 +3,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { api } from '../api'
 import Icon from '../components/Icon'
+import { AiPromptButton } from '../components/AiPrompt'
+import { Stars } from '../components/Stars'
+import { captureStreak, StreakCelebration } from '../components/Celebrate'
 import { connectorPath, LIP, NODE, RING_BOX, RING_R, ROW, SWAY } from '../components/PathView'
 import RichEditor from '../components/RichEditor'
 import { SKDI_LEVELS, SkdiChip } from '../components/Skdi'
@@ -17,19 +20,85 @@ const html = (text, format) => (format === 'html' ? sanitize(text || '') : rende
 const plain = (s) => (s || '').replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/[*_#>`]/g, '').replace(/\s+/g, ' ').trim()
 const STATUS_CLASS = { empty: 'status-locked quiz-empty', locked: 'status-locked quiz-locked', new: 'status-available', retry: 'status-in_progress', done: 'status-completed' }
 
+// ------------------------------------------------------------------ bulk import of quiz topics and questions
+function QuizImport({ course, onClose, onDone }) {
+  const { t, errorText } = useT()
+  const toast = useToast()
+  const [file, setFile] = useState(null)
+  const [preview, setPreview] = useState(null)
+  const [err, setErr] = useState(null)
+  const [busy, setBusy] = useState(false)
+  const send = async (f, dry) => {
+    const fd = new FormData()
+    fd.append('file', f)
+    fd.append('mode', 'quiz')
+    fd.append('course_id', course.id)
+    fd.append('dry_run', dry)
+    return api.form('/api/import', fd)
+  }
+  const pick = async (f) => {
+    setFile(f); setPreview(null); setErr(null)
+    if (!f) return
+    try { setPreview(await send(f, true)) } catch (e) { setErr(e) }
+  }
+  const go = async () => {
+    setBusy(true)
+    try {
+      const r = await send(file, false)
+      const q = r.stats.questions, s = r.stats.quiz_topics || { new: 0, updated: 0 }
+      toast(t('quiz_imported', { topics: s.new + s.updated, questions: q.new + q.updated }))
+      onDone(); onClose()
+    } catch (e) {
+      toast(errorText(e), 'error')
+    } finally {
+      setBusy(false)
+    }
+  }
+  const st = preview?.stats
+  return (
+    <Modal open onClose={onClose} title={t('import_questions')}>
+      <div className="form quiz-import">
+        <p className="small muted">{t('quiz_import_hint')}</p>
+        <label className="file-drop">
+          <input type="file" accept=".json,.comed,application/json,application/zip" onChange={(e) => pick(e.target.files?.[0] || null)} />
+          <Icon name="upload" size={22} />
+          <span>{file ? file.name : t('choose_file_json')}</span>
+        </label>
+        {err && <p className="notice error small">{errorText(err)}{err.detail ? ` (${err.detail})` : ''}</p>}
+        {st && (
+          <div className="import-preview">
+            <p><b>{t('quiz_import_preview')}</b></p>
+            <ul className="small">
+              <li>{t('quiz_topics_new_upd', { n: st.quiz_topics?.new || 0, u: st.quiz_topics?.updated || 0 })}</li>
+              <li>{t('questions_new_upd', { n: st.questions.new, u: st.questions.updated })}</li>
+            </ul>
+          </div>
+        )}
+        <div className="row-actions">
+          <button className="btn btn-primary" disabled={!st || busy} onClick={go}><Icon name="upload" size={16} /> {t('import_now')}</button>
+          <AiPromptButton kind="quiz" />
+          <a className="btn btn-ghost btn-small" href="/example-quiz.json" download><Icon name="download" size={16} /> {t('quiz_example')}</a>
+        </div>
+      </div>
+    </Modal>
+  )
+}
+
 // ------------------------------------------------------------------ the Quiz tab
-export function QuizTab({ course }) {
+export function QuizTab({ course, onLocked, board }) {
   const { t } = useT()
   const { data, error, loading, reload } = useLoad(() => api.get(`/api/courses/${course.id}/quiz`), [course.id])
   const [sel, setSel] = useState(null)
   const [form, setForm] = useState(null)
   const [arranging, setArranging] = useState(false)
+  const [importing, setImporting] = useState(false)
   if (error) return <ErrorBox error={error} onRetry={reload} />
   if (loading && !data) return <Spinner />
   const sets = data.sets
   return (
     <div className="quiz-tab">
       <p className="muted small quiz-intro">{t('quiz_intro')}</p>
+      {!data.preview && board}
       {data.can_edit && (
         <div className="row-actions quiz-tools">
           <button className="btn btn-small btn-primary" onClick={() => setForm({})}><Icon name="plus" size={16} /> {t('add_quiz_topic')}</button>
@@ -38,6 +107,7 @@ export function QuizTab({ course }) {
               <Icon name="sliders" size={16} /> {arranging ? t('done') : t('arrange')}
             </button>
           )}
+          <button className="btn btn-small btn-ghost" onClick={() => setImporting(true)}><Icon name="upload" size={16} /> {t('import_questions')}</button>
         </div>
       )}
       {arranging ? (
@@ -45,15 +115,17 @@ export function QuizTab({ course }) {
       ) : !sets.length ? (
         <Empty icon="bolt" title={t('quiz_empty')}>{data.can_edit ? t('quiz_empty_editor') : t('quiz_empty_hint')}</Empty>
       ) : (
-        <QuizPath sets={sets} nextId={data.next_id} onOpen={setSel} endless={data.endless} course={course} />
+        <QuizPath sets={sets} nextId={data.next_id} onOpen={data.preview ? () => onLocked?.() : setSel} endless={data.endless} course={course}
+          onEndlessLocked={data.preview ? onLocked : null} />
       )}
       <QuizSheet set={sel} canEdit={data.can_edit} onClose={() => setSel(null)} onEdit={(s) => { setSel(null); setForm(s) }} />
+      {importing && <QuizImport course={course} onClose={() => setImporting(false)} onDone={reload} />}
       <SetForm open={!!form} set={form} course={course} subtopics={data.subtopics} onClose={() => setForm(null)} onSaved={() => { setForm(null); reload() }} />
     </div>
   )
 }
 
-function QuizPath({ sets, nextId, onOpen, endless, course }) {
+function QuizPath({ sets, nextId, onOpen, endless, course, onEndlessLocked }) {
   const { t } = useT()
   const nav = useNavigate()
   const toast = useToast()
@@ -96,19 +168,19 @@ function QuizPath({ sets, nextId, onOpen, endless, course }) {
             <span className="path-label">{s.name}</span>
             {s.skdi && <SkdiChip level={s.skdi} className="path-skdi" />}
             {s.best_stars != null && <Stars n={s.best_stars} size={15} className="path-stars" />}
-            <span className="path-meta">{!s.total ? t('quiz_soon') : s.locked ? t('quiz_locked_short') : s.best_stars != null ? t('best_score', { n: s.best_correct, total: s.best_total }) : t('n_questions', { n: s.total })}</span>
+            <span className="path-meta">{!s.total ? t('quiz_soon') : s.locked ? (onEndlessLocked ? t('n_questions', { n: s.total }) : t('quiz_locked_short')) : s.best_stars != null ? t('best_score', { n: s.best_correct, total: s.best_total }) : t('n_questions', { n: s.total })}</span>
           </button>
         </div>
       ))}
       {end && (
         <div className={`path-node-wrap endless-node ${endless.unlocked ? 'status-available' : 'status-locked quiz-locked'} ${end.x > 0 ? 'label-left' : 'label-right'}`} style={{ top: end.y, left: cx + end.x - NODE / 2 }}>
-          <button className="path-node" onClick={() => (endless.unlocked ? nav(`/quiz/endless/${course.id}`) : toast(t('endless_locked')))} aria-label={t('endless_mode')}>
+          <button className="path-node" onClick={() => (endless.unlocked ? nav(`/quiz/endless/${course.id}`) : onEndlessLocked ? onEndlessLocked() : toast(t('endless_locked')))} aria-label={t('endless_mode')}>
             <span className="path-face quiz-face"><span className="endless-symbol">∞</span></span>
           </button>
-          <button className="path-text" tabIndex={-1} onClick={() => (endless.unlocked ? nav(`/quiz/endless/${course.id}`) : toast(t('endless_locked')))}
+          <button className="path-text" tabIndex={-1} onClick={() => (endless.unlocked ? nav(`/quiz/endless/${course.id}`) : onEndlessLocked ? onEndlessLocked() : toast(t('endless_locked')))}
             style={{ width: end.x > 0 ? Math.max(90, Math.min(190, cx + end.x - NODE / 2 - 22)) : Math.max(90, Math.min(190, width - (cx + end.x + NODE / 2) - 22)) }}>
             <span className="path-label">{t('endless_mode')}</span>
-            <span className="path-meta">{endless.unlocked ? t('endless_hint', { n: endless.total }) : t('endless_locked_short')}</span>
+            <span className="path-meta">{endless.unlocked ? t('endless_hint', { n: endless.total }) : onEndlessLocked ? t('n_questions', { n: endless.total }) : t('endless_locked_short')}</span>
           </button>
         </div>
       )}
@@ -131,7 +203,7 @@ function QuizSheet({ set, canEdit, onClose, onEdit }) {
           <div className="sheet-best"><Stars n={set.best_stars} size={22} /> <span className="small">{t('best_score', { n: set.best_correct, total: set.best_total })} · {t('n_runs', { n: set.runs })}</span></div>
         )}
         {set.description && <p className="muted">{set.description}</p>}
-        {set.locked ? <p className="notice small"><Icon name="lock" size={14} /> {t('quiz_locked_long')}</p> : set.total > 0 && <p className="small muted">{t('stars_rule')}</p>}
+        {set.locked ? <p className="notice small"><Icon name="lock" size={14} /> {t('quiz_locked_long')}</p> : null}
         <div className="row-actions">
           {set.total > 0 && !set.locked && (
             <button className="btn btn-primary" onClick={() => nav(`/quiz/${set.id}`)}>
@@ -254,13 +326,7 @@ function ArrangeSets({ course, sets, onChanged, onEdit }) {
 
 // ------------------------------------------------------------------ practice (full screen)
 /** A run of stars (0–3); `n` null = never finished. */
-export function Stars({ n, size = 16, className = '' }) {
-  return (
-    <span className={`stars ${className}`} aria-label={n == null ? '' : `${n}/3`}>
-      {[1, 2, 3].map((k) => <Icon key={k} name="star" size={size} className={n != null && k <= n ? 'on' : ''} />)}
-    </span>
-  )
-}
+export { Stars }
 
 /**
  * Answering questions. Three modes:
@@ -323,6 +389,7 @@ export function QuizPractice() {
     setBusy(true)
     try {
       const r = await api.post(`/api/questions/${q.id}/answer`, { given: choice, run_id: data?.run_id || null })
+      captureStreak(r)
       setResult(r)
       seen.current.add(q.id)
       setScore((s) => {
@@ -406,6 +473,7 @@ export function QuizPractice() {
         <Empty icon="check" title={t('quiz_nothing_wrong')} action={<button className="btn btn-primary" onClick={back}>{t('back_to_quiz')}</button>} />
       ) : stopped ? (
         <div className="quiz-done panel">
+            <StreakCelebration />
           <div className="quiz-done-emoji">☄️</div>
           <h2>{t('endless_mode')}</h2>
           <p className="quiz-score"><b>{score.right}</b>/{score.done} {t('correct_word')}</p>
@@ -418,6 +486,7 @@ export function QuizPractice() {
       ) : finished ? (
         onlyWrong ? (
           <div className="quiz-done panel">
+            <StreakCelebration />
             <div className="quiz-done-emoji">📚</div>
             <h2>{title}</h2>
             <p className="quiz-score"><b>{score.right}</b>/{score.done} {t('correct_word')}</p>
@@ -428,6 +497,7 @@ export function QuizPractice() {
           </div>
         ) : !outcome ? <Spinner /> : (
           <div className="quiz-done panel run-done">
+            <StreakCelebration />
             <Stars n={outcome.stars} size={44} className="big pop" />
             <h2>{title}</h2>
             <p className="quiz-score"><b>{outcome.correct}</b>/{outcome.total} {t('correct_word')} · {Math.round((outcome.correct / Math.max(1, outcome.total)) * 100)}%</p>
@@ -435,15 +505,32 @@ export function QuizPractice() {
             {outcome.previous_best && (outcome.new_best
               ? <p className="new-best">🎉 {t('new_best')}</p>
               : <p className="small muted">{t('best_so_far')} <Stars n={outcome.best?.stars} size={14} /></p>)}
-            <div className="row-actions" style={{ justifyContent: 'center' }}>
-              {outcome.stars < 3 && <button className="btn btn-ghost" onClick={load}><Icon name="repeat" size={16} /> {t('try_again')}</button>}
-              {outcome.next && !outcome.next.locked && (outcome.best?.stars || 0) >= 1 && (
-                <button className="btn btn-primary" onClick={() => nav(`/quiz/${outcome.next.id}`)}>{t('next_topic', { name: `${outcome.next.icon || ''} ${outcome.next.name}` })} <Icon name="right" size={16} /></button>
-              )}
-              {!outcome.next && outcome.endless_unlocked && <button className="btn btn-primary" onClick={() => nav(`/quiz/endless/${courseOf}`)}>∞ {t('endless_mode')}</button>}
-              <button className="btn btn-ghost" onClick={back}>{t('back_to_quiz')}</button>
-            </div>
-            {(outcome.best?.stars || 0) < 1 && <p className="small muted">{t('need_one_star')}</p>}
+            {(() => {
+              const passed = (outcome.best?.stars || 0) >= 1
+              const goNext = passed && outcome.next && !outcome.next.locked
+              const goEndless = passed && !outcome.next && outcome.endless_unlocked
+              return (
+                <>
+                  <div className="run-next">
+                    {goNext && (
+                      <button className="btn btn-primary btn-lg" onClick={() => nav(`/quiz/${outcome.next.id}`)}>
+                        {t('next_topic', { name: `${outcome.next.icon || ''} ${outcome.next.name}` })} <Icon name="right" size={18} />
+                      </button>
+                    )}
+                    {goEndless && (
+                      <button className="btn btn-primary btn-lg" onClick={() => nav(`/quiz/endless/${courseOf}`)}>
+                        <span className="endless-symbol sm">∞</span> {t('endless_mode')}
+                      </button>
+                    )}
+                    {!passed && <button className="btn btn-primary btn-lg" onClick={load}><Icon name="repeat" size={18} /> {t('try_again')}</button>}
+                    <button className="btn btn-ghost btn-lg" onClick={back}>{t('back_to_quiz')}</button>
+                  </div>
+                  {goEndless && <p className="small muted">{t('all_topics_done')}</p>}
+                  {passed && outcome.stars < 3 && <button className="link-btn small" onClick={load}>{t('retry_for_stars')}</button>}
+                  {!passed && <p className="small muted">{t('need_one_star')}</p>}
+                </>
+              )
+            })()}
           </div>
         )
       ) : (

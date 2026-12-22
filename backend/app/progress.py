@@ -33,7 +33,7 @@ def topic_stats(con, user_id: int, system_id: int | None = None, topic_id: int |
         f"""SELECT c.topic_id, {STATS_SELECT}
             FROM cards c JOIN topics t ON t.id = c.topic_id
             LEFT JOIN card_progress p ON p.card_id = c.id AND p.user_id = :uid
-            WHERE {where} AND COALESCE(p.suspended, 0) = 0
+            WHERE {where} AND COALESCE(p.suspended, 0) = 0 AND c.disabled = 0
             GROUP BY c.topic_id""",
         args,
     ).fetchall()
@@ -45,7 +45,7 @@ def system_stats(con, user_id: int) -> dict:
         f"""SELECT t.system_id, {STATS_SELECT}
             FROM cards c JOIN topics t ON t.id = c.topic_id
             LEFT JOIN card_progress p ON p.card_id = c.id AND p.user_id = :uid
-            WHERE COALESCE(p.suspended, 0) = 0
+            WHERE COALESCE(p.suspended, 0) = 0 AND c.disabled = 0
             GROUP BY t.system_id""",
         {"uid": user_id, "now": now()},
     ).fetchall()

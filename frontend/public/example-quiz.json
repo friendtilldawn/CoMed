@@ -1,0 +1,28 @@
+{
+  "quiz": [
+    {
+      "id": "kuis-stroke",
+      "name": "Stroke & TIA",
+      "emoji": "⚡",
+      "skdi": "3B",
+      "topic": "Stroke",
+      "questions": [
+        {
+          "id": "ks-01",
+          "type": "mcq",
+          "stem": "Laki-laki 62 tahun datang ke IGD 2 jam setelah onset kelemahan lengan dan tungkai kanan serta bicara pelo. TD 170/95 mmHg, GDS 132 mg/dL. CT kepala tanpa kontras tidak menunjukkan perdarahan. Tata laksana yang paling tepat?",
+          "options": ["Aspirin 300 mg per oral", "Alteplase 0,9 mg/kgBB IV", "Heparin IV", "Manitol 20%", "Observasi dan turunkan TD < 140/90 mmHg"],
+          "answer": "B",
+          "explanation": "Onset < 4,5 jam dan CT tanpa perdarahan → **trombolisis IV** dengan alteplase 0,9 mg/kgBB (maks 90 mg). Aspirin ditunda 24 jam setelah alteplase. TD cukup < 185/110 mmHg sebelum trombolisis."
+        },
+        {
+          "id": "ks-02",
+          "type": "blank",
+          "stem": "Batas waktu trombolisis IV pada stroke iskemik akut adalah ___ jam sejak onset.",
+          "answers": ["4,5", "4.5"],
+          "explanation": "Jendela waktu standar alteplase IV adalah 4,5 jam sejak pasien terakhir terlihat normal."
+        }
+      ]
+    }
+  ]
+}

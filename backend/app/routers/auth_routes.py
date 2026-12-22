@@ -1,5 +1,6 @@
 """Authentication, profile/settings and user administration."""
 import os
+import secrets
 import tempfile
 from datetime import date
 
@@ -63,6 +64,9 @@ def enroll_defaults(con, user_id):
     con.execute(
         "INSERT OR IGNORE INTO course_members(user_id, course_id, joined_at, share_progress) "
         "SELECT ?, id, ?, 1 FROM courses WHERE visibility='featured' AND auto_enroll=1", (user_id, now()))
+
+# A real scrypt hash of a random password: logging in as someone who doesn't exist costs the same time.
+DUMMY_HASH = hash_password(secrets.token_hex(16))
 
 router = APIRouter(prefix="/api")
 
@@ -142,6 +146,9 @@ def invite_status(code: str, con=Depends(get_db, scope="function")):
 
 @router.post("/auth/register")
 def register(data: RegisterIn, request: Request, response: Response, con=Depends(get_db, scope="function")):
+    from ..throttle import check, client_ip, hit
+    check("register-ip", client_ip(request), limit=10, window=3600)  # 10 sign-up attempts an hour per address
+    hit("register-ip", client_ip(request))
     mode = site_settings(con)["registration"]
     if mode == "closed":
         raise HTTPException(403, "registration_closed")
@@ -178,12 +185,21 @@ def register(data: RegisterIn, request: Request, response: Response, con=Depends
 
 @router.post("/auth/login")
 def login(data: LoginIn, request: Request, response: Response, con=Depends(get_db, scope="function")):
+    from ..throttle import check, clear, client_ip, hit
     name = data.username.strip()
+    ip = client_ip(request)
+    # 10 wrong passwords for one account (from anywhere) or 30 from one address: wait 15 minutes.
+    check("login-user", name.lower(), limit=10, window=900)
+    check("login-ip", ip, limit=30, window=900)
     user = con.execute("SELECT * FROM users WHERE username=?", (name,)).fetchone()
     if not user and "@" in name:  # sign in with email too
         user = con.execute("SELECT * FROM users WHERE email=? COLLATE NOCASE", (name.lower(),)).fetchone()
-    if not user or not verify_password(data.password, user["password_hash"]):
+    ok = verify_password(data.password, user["password_hash"] if user else DUMMY_HASH)  # same work either way
+    if not user or not ok:
+        hit("login-user", name.lower())
+        hit("login-ip", ip)
         raise HTTPException(401, "wrong_credentials")
+    clear("login-user", name.lower())
     con.execute("DELETE FROM sessions WHERE expires_at < ?", (now(),))
     token = create_session(con, user["id"])
     _set_cookie(response, token, request)

@@ -14,7 +14,9 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from .db import connect, init_db
+from starlette.middleware.gzip import DEFAULT_EXCLUDED_CONTENT_TYPES, GZipMiddleware
+
+from .db import connect, init_db, optimize
 from .routers import admin, auth_routes, bundles, cards, content, courses, highlights, importer, notifs, quiz, reports, social, study, timing
 
 STATIC_DIR = os.environ.get("STATIC_DIR", os.path.join(os.path.dirname(__file__), "..", "static"))
@@ -23,9 +25,21 @@ STATIC_DIR = os.environ.get("STATIC_DIR", os.path.join(os.path.dirname(__file__)
 @asynccontextmanager
 async def lifespan(_app):
     init_db()
-    task = asyncio.create_task(_notification_loop())
+    optimize(full=True)
+    tasks = [asyncio.create_task(_notification_loop()), asyncio.create_task(_maintenance_loop())]
     yield
-    task.cancel()
+    for t in tasks:
+        t.cancel()
+
+
+async def _maintenance_loop():
+    """Every 6 hours: refresh the query planner's statistics."""
+    while True:
+        await asyncio.sleep(6 * 3600)
+        try:
+            await asyncio.to_thread(optimize)
+        except Exception:  # noqa: BLE001
+            pass
 
 
 async def _notification_loop():
@@ -42,7 +56,41 @@ async def _notification_loop():
         await asyncio.sleep(60)
 
 
-app = FastAPI(title="CoMed", version="1.0.0", docs_url="/api/docs", openapi_url="/api/openapi.json", lifespan=lifespan)
+# The interactive API docs are off unless COMED_API_DOCS=1 (no need to publish the API map).
+_DOCS = os.environ.get("COMED_API_DOCS") == "1"
+app = FastAPI(title="CoMed", version="1.7.0", docs_url="/api/docs" if _DOCS else None, redoc_url=None,
+              openapi_url="/api/openapi.json" if _DOCS else None, lifespan=lifespan)
+# JSON and the app's JS/CSS shrink 5-10x; PDFs, pictures and partial (range) responses are left alone.
+app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=5,
+                   exclude_content_types=(*DEFAULT_EXCLUDED_CONTENT_TYPES, "application/pdf", "application/octet-stream",
+                                          "image/svg+xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                                          "application/vnd.openxmlformats-officedocument.presentationml.presentation"))
+
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    """Headers every response gets: no MIME sniffing, no framing by other sites, no referrer leaks,
+    and HSTS when the site is reached over HTTPS."""
+    resp = await call_next(request)
+    h = resp.headers
+    h.setdefault("X-Content-Type-Options", "nosniff")
+    h.setdefault("X-Frame-Options", "SAMEORIGIN")
+    h.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    h.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()")
+    if request.url.scheme == "https" or request.headers.get("x-forwarded-proto", "").split(",")[0].strip() == "https":
+        h.setdefault("Strict-Transport-Security", "max-age=15552000")
+    if request.url.path.startswith("/api/"):
+        h.setdefault("Cache-Control", "no-store")  # personal data: never kept by shared caches
+    return resp
+
+
+class ImmutableStatic(StaticFiles):
+    """Built files have a content hash in their name, so browsers can keep them for a year."""
+    async def get_response(self, path, scope):
+        resp = await super().get_response(path, scope)
+        if resp.status_code == 200:
+            resp.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        return resp
 
 
 app.include_router(auth_routes.router)
@@ -61,9 +109,13 @@ app.include_router(timing.router)
 app.include_router(highlights.router)
 
 
+APP_VERSION = "1.7.0"
+
+
 @app.get("/api/health")
 def health():
-    return {"ok": True}
+    """For the container health check and for checking which version is running."""
+    return {"ok": True, "version": APP_VERSION}
 
 
 @app.exception_handler(HTTPException)
@@ -88,6 +140,21 @@ def request_origin(request: Request, site: dict) -> str:
     if not HOST_RE.match(host) or proto not in ("http", "https"):
         return ""
     return f"{proto}://{host}"
+
+
+def _csp(html_src: str) -> str:
+    """Content-Security-Policy for the app page. The one inline script (theme before first paint) is
+    allowed by its hash, so injected scripts can't run even if some text slipped past sanitising."""
+    import base64
+    import hashlib
+    hashes = " ".join(f"'sha256-{base64.b64encode(hashlib.sha256(m.encode()).digest()).decode()}'"
+                      for m in re.findall(r"<script>(.*?)</script>", html_src, re.S))
+    return ("default-src 'self'; "
+            f"script-src 'self' {hashes} 'wasm-unsafe-eval'; "
+            "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' data: blob:; "
+            "font-src 'self' data: blob:; connect-src 'self'; worker-src 'self' blob:; manifest-src 'self'; "
+            "frame-src https://www.youtube-nocookie.com https://www.youtube.com; "
+            "object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'")
 
 
 def render_index(request: Request, full_path: str) -> str:
@@ -149,7 +216,7 @@ def render_index(request: Request, full_path: str) -> str:
 if os.path.isdir(STATIC_DIR):
     assets = os.path.join(STATIC_DIR, "assets")
     if os.path.isdir(assets):
-        app.mount("/assets", StaticFiles(directory=assets), name="assets")
+        app.mount("/assets", ImmutableStatic(directory=assets), name="assets")
 
     @app.get("/{full_path:path}", include_in_schema=False)
     def spa(full_path: str, request: Request):
@@ -159,5 +226,8 @@ if os.path.isdir(STATIC_DIR):
         if full_path and candidate.startswith(os.path.normpath(STATIC_DIR)) and os.path.isfile(candidate):
             if full_path == "og-image.jpg":
                 return FileResponse(candidate, headers={"Cache-Control": "public, max-age=86400"})
-            return FileResponse(candidate)
-        return HTMLResponse(render_index(request, full_path), headers={"Cache-Control": "no-cache"})
+            if full_path in ("sw.js", "manifest.webmanifest"):
+                return FileResponse(candidate, headers={"Cache-Control": "no-cache"})
+            return FileResponse(candidate, headers={"Cache-Control": "public, max-age=3600"})
+        page = render_index(request, full_path)
+        return HTMLResponse(page, headers={"Cache-Control": "no-cache", "Content-Security-Policy": _csp(page)})

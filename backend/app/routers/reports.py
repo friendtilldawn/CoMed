@@ -38,12 +38,35 @@ def card_report_state(card_id: int, user=Depends(get_current_user), con=Depends(
     mine = {r["kind"]: dict(r) for r in con.execute(
         "SELECT id, kind, reason, note FROM card_reports WHERE card_id=? AND user_id=? AND status='open'", (card_id, user["id"]))}
     editor = can_edit(con, user, course)
-    out = {"can_edit": editor, "mine": mine}
+    card = con.execute("SELECT c.disabled, c.disabled_at, c.disabled_note, u.display_name AS by_name FROM cards c "
+                       "LEFT JOIN users u ON u.id=c.disabled_by WHERE c.id=?", (card_id,)).fetchone()
+    hidden = con.execute("SELECT suspended FROM card_progress WHERE user_id=? AND card_id=?", (user["id"], card_id)).fetchone()
+    out = {"can_edit": editor, "mine": mine, "hidden": bool(hidden and hidden[0]),
+           "disabled": {"at": card["disabled_at"], "note": card["disabled_note"] or "", "by_name": card["by_name"]} if card["disabled"] else None}
     if editor:
         out["open"] = rows_to_list(con.execute(
             "SELECT r.id, r.kind, r.reason, r.note, r.created_at, u.display_name AS by_name FROM card_reports r "
             "LEFT JOIN users u ON u.id=r.user_id WHERE r.card_id=? AND r.status='open' ORDER BY r.id", (card_id,)))
     return out
+
+
+class DisableIn(BaseModel):
+    value: bool = True
+    note: str = ""
+
+
+@router.post("/cards/{card_id}/disable")
+def disable_card(card_id: int, data: DisableIn, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
+    """Turn a card off for everyone in the course (e.g. while it's being fixed), or back on."""
+    course = require_view(con, user, course_of_card(con, card_id))
+    if not can_edit(con, user, course):
+        raise HTTPException(403, "forbidden")
+    if data.value:
+        con.execute("UPDATE cards SET disabled=1, disabled_by=?, disabled_at=?, disabled_note=? WHERE id=?",
+                    (user["id"], now(), (data.note or "").strip()[:300], card_id))
+    else:
+        con.execute("UPDATE cards SET disabled=0, disabled_by=NULL, disabled_at=NULL, disabled_note=NULL WHERE id=?", (card_id,))
+    return {"ok": True, "disabled": data.value}
 
 
 @router.post("/cards/{card_id}/report")
@@ -114,7 +137,20 @@ def list_reports(status: str = "open", user=Depends(get_current_user), con=Depen
                 "course_icon": r["course_icon"], "front": front[:300], "back": back[:300], "reports": []}
         c["reports"].append({"id": r["id"], "kind": r["kind"], "reason": r["reason"], "note": r["note"], "status": r["status"],
                              "by_name": r["by_name"] or "—", "mine": r["user_id"] == user["id"], "created_at": r["created_at"]})
-    return {"cards": list(cards.values()), "count": len(cards)}
+    off = []
+    if st == "open":
+        for r in con.execute(
+                "SELECT c.id AS card_id, c.front, c.back, c.extra, c.type, c.format, c.cloze_ord, c.topic_id, c.disabled_at, c.disabled_note, "
+                "t.name AS topic_name, s.name AS system_name, s.icon AS system_icon, s.course_id, co.title AS course_title, "
+                "co.icon AS course_icon, u.display_name AS by_name FROM cards c JOIN topics t ON t.id=c.topic_id "
+                "JOIN systems s ON s.id=t.system_id JOIN courses co ON co.id=s.course_id LEFT JOIN users u ON u.id=c.disabled_by "
+                f"WHERE c.disabled=1{where_course} ORDER BY c.disabled_at DESC LIMIT 300"):
+            front, _ = card_plain(r)
+            off.append({k: r[k] for k in ("card_id", "topic_id", "topic_name", "system_name", "system_icon", "course_id", "course_title",
+                                          "course_icon", "disabled_at", "disabled_note", "by_name")} | {"front": front[:300]})
+        for c in cards.values():
+            c["disabled"] = any(o["card_id"] == c["card_id"] for o in off)
+    return {"cards": list(cards.values()), "count": len(cards), "disabled": off}
 
 
 def open_report_count(con, user) -> int:

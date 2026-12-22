@@ -78,7 +78,7 @@ A longer example with notes, a guideline, a video, an HTML card and an image is 
 
 **notes[]**: `{ "kind": "full" | "summary", "title": "…", "body": "Markdown" }`. One of each kind per subtopic or topic.
 
-**resources[]**: `{ "kind": "guideline" | "textbook" | "article" | "other", "title", "organization", "year", "url", "description" }`.
+**resources[]**: `{ "kind": "guideline" | "textbook" | "journal" | "other", "title", "organization", "year", "url", "description" }`.
 
 **videos[]**: `{ "title", "url", "description" }`. YouTube links play inside CoMed.
 
@@ -101,7 +101,11 @@ A longer example with notes, a guideline, a video, an HTML card and an image is 
 ]
 ```
 
-`type` is `mcq` (2–5 `options`, `answer` as a letter or 0-based number) or `blank` (`answers`, any of which counts). `cards` are card ids from this file or course; `notes` are note titles in the course. Re-importing updates questions with the same `id`.
+`type` is `mcq` (2–5 `options`, `answer` as a letter or 0-based number) or `blank` (`answers`, any of which counts). `cards` are card ids from this file or course (or CoMed card numbers); `notes` are note titles in the course. Re-importing updates questions with the same `id`.
+
+A quiz topic can also say which course topic it belongs to: `"topic": "stroke"` (that topic's `id` from `subtopics`, or its name). Once that topic's roadmap is finished, the app suggests this quiz.
+
+**Quiz-only files.** The Quiz tab's *Import questions* takes a file with just the quiz: `{"quiz": [...]}` or the bare list `[...]`. It goes into that course; nothing else changes.
 
 ## Updating
 

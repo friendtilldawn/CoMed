@@ -48,7 +48,7 @@ export function connectorPath(x1, y1, x2, y2) {
   return d
 }
 
-export default function PathView({ topics, onChanged, canEdit }) {
+export default function PathView({ topics, onChanged, canEdit, onLocked, finale }) {
   const { t } = useT()
   const nav = useNavigate()
   const wrapRef = useRef(null)
@@ -78,10 +78,16 @@ export default function PathView({ topics, onChanged, canEdit }) {
       items.push({ type: 'node', y, topic, x: SWAY[i % SWAY.length] * sway })
       y += ROW
     })
+    if (finale) {
+      items.push({ type: 'finale', y: y + 8, x: SWAY[topics.length % SWAY.length] * sway })
+      y += ROW + 8
+    }
     return { items, height: y }
-  }, [topics, sway])
+  }, [topics, sway, !!finale])
 
   const nodes = layout.items.filter((i) => i.type === 'node')
+  const fin = layout.items.find((i) => i.type === 'finale')
+  const lastNode = nodes[nodes.length - 1]
   const currentId = (topics.find((x) => x.unlocked && (x.status === 'in_progress' || x.status === 'available') && x.stats.total > 0) || {}).id
   const cx = width / 2
 
@@ -99,9 +105,27 @@ export default function PathView({ topics, onChanged, canEdit }) {
             />
           )
         })}
+        {fin && lastNode && (
+          <path d={connectorPath(cx + lastNode.x, lastNode.y + NODE + LIP + 4, cx + fin.x, fin.y - 5)}
+            className={`path-trace finale-trace ${finale.ready ? 'lit' : 'dim'}`} />
+        )}
       </svg>
       {layout.items.map((item) =>
-        item.type === 'unit' ? (
+        item.type === 'finale' ? (
+          <div key="finale" className={`path-node-wrap path-finale ${finale.ready ? 'ready' : 'waiting'} ${item.x > 0 ? 'label-left' : 'label-right'}`}
+            style={{ top: item.y, left: cx + item.x - NODE / 2 }}>
+            <button className="path-node" onClick={finale.onClick} aria-label={finale.label}>
+              <span className="path-face"><Icon name={finale.ready ? 'trophy' : 'flag'} size={30} stroke={2.4} /></span>
+            </button>
+            <button className="path-text" onClick={finale.onClick} tabIndex={-1}
+              style={{ width: item.x > 0 ? Math.max(90, Math.min(190, cx + item.x - NODE / 2 - 22)) : Math.max(90, Math.min(190, width - (cx + item.x + NODE / 2) - 22)) }}>
+              {finale.ready && finale.bubble && <span className="path-bubble">{finale.bubble}</span>}
+              <span className="path-label">{finale.label}</span>
+              {finale.stars}
+              <span className="path-meta">{finale.meta}</span>
+            </button>
+          </div>
+        ) : item.type === 'unit' ? (
           <div key={`u-${item.y}`} className="path-unit" style={{ top: item.y }}>
             <span>{item.label}</span>
           </div>
@@ -111,7 +135,7 @@ export default function PathView({ topics, onChanged, canEdit }) {
             className={`path-node-wrap status-${item.topic.status} kind-${item.topic.kind} ${item.x > 0 ? 'label-left' : 'label-right'}`}
             style={{ top: item.y, left: cx + item.x - NODE / 2 }}
           >
-            <button className="path-node" onClick={() => setSel(item.topic)} aria-label={`${item.topic.name} (${t('status_' + item.topic.status)})`}>
+            <button className="path-node" onClick={() => (onLocked ? onLocked(item.topic) : setSel(item.topic))} aria-label={`${item.topic.name} (${t('status_' + item.topic.status)})`}>
               {item.topic.status === 'in_progress' && (
                 <svg className="path-ring" width={RING_BOX} height={RING_BOX} aria-hidden="true"
                   style={{ left: NODE / 2 - RING_BOX / 2, top: (NODE + LIP) / 2 - RING_BOX / 2 }}>
@@ -133,7 +157,7 @@ export default function PathView({ topics, onChanged, canEdit }) {
             {item.topic.peers?.length > 0 && <PeerStack peers={item.topic.peers} />}
             <button
               className="path-text"
-              onClick={() => setSel(item.topic)}
+              onClick={() => (onLocked ? onLocked(item.topic) : setSel(item.topic))}
               tabIndex={-1}
               style={{ width: item.x > 0 ? Math.max(90, Math.min(190, cx + item.x - NODE / 2 - 22)) : Math.max(90, Math.min(190, width - (cx + item.x + NODE / 2) - 22)) }}
             >

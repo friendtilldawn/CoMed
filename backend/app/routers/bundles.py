@@ -91,19 +91,44 @@ def delete_bundle(bid: int, admin=Depends(require_admin), con=Depends(get_db, sc
 
 
 # ------------------------------------------------------------------ focus
-def _save_focus(con, user, course_ids, bundle_id=0):
+FOCUS_META = ("focus_name", "focus_start", "focus_end", "focus_exam")
+
+
+def _save_focus(con, user, course_ids, bundle_id=0, meta: dict | None = None):
+    """meta: name/dates to set; None keeps what's there; clearing the focus clears them too."""
     s = user_settings(user)
     raw = con.execute("SELECT settings FROM users WHERE id=?", (user["id"],)).fetchone()[0]
     import json
     stored = json.loads(raw or "{}")
     stored["focus_course_ids"] = course_ids
     stored["focus_bundle_id"] = bundle_id
+    if not course_ids:
+        for k in FOCUS_META:
+            stored.pop(k, None)
+    elif meta is not None:
+        stored.update(meta)
     con.execute("UPDATE users SET settings=? WHERE id=?", (dumps(stored), user["id"]))
-    return {"focus_course_ids": course_ids, "focus_bundle_id": bundle_id, "had": s.get("focus_course_ids", [])}
+    out = {"focus_course_ids": course_ids, "focus_bundle_id": bundle_id, "had": s.get("focus_course_ids", [])}
+    out.update({k: stored.get(k) for k in FOCUS_META})
+    return out
+
+
+def _date_or_none(v):
+    from datetime import date
+    if not v:
+        return None
+    try:
+        return date.fromisoformat(str(v)[:10]).isoformat()
+    except ValueError:
+        raise HTTPException(400, "invalid_date")
 
 
 class FocusIn(BaseModel):
     course_ids: list[int] = []
+    name: str | None = None        # e.g. "Stase Neurologi"
+    start_date: str | None = None
+    end_date: str | None = None
+    exam_date: str | None = None
 
 
 @router.put("/focus")
@@ -116,7 +141,9 @@ def set_focus(data: FocusIn, user=Depends(get_current_user), con=Depends(get_db,
             if not is_member(con, user, cid):
                 enroll(con, user["id"], cid, share=user_settings(user).get("share_progress_default", True))
             ids.append(cid)
-    return _save_focus(con, user, ids, 0)
+    meta = {"focus_name": (data.name or "").strip()[:80], "focus_start": _date_or_none(data.start_date),
+            "focus_end": _date_or_none(data.end_date), "focus_exam": _date_or_none(data.exam_date)}
+    return _save_focus(con, user, ids, 0, meta)
 
 
 @router.post("/bundles/{bid}/focus")

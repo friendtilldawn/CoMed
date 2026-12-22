@@ -591,11 +591,13 @@ def path_peers(con, viewer, course_id: int, topic_ids: list[int]) -> dict:
         return {}
     order = {tid: i for i, tid in enumerate(topic_ids)}
     marks = ",".join("?" * len(topic_ids))
+    # From card progress (indexed by card), not the full answer log: same answer, far less to read.
     rows = con.execute(
-        f"SELECT l.user_id, c.topic_id, MIN(l.reviewed_at) AS first_at FROM review_log l JOIN cards c ON c.id=l.card_id "
-        f"JOIN course_members m ON m.user_id=l.user_id AND m.course_id=? AND m.share_progress=1 "
-        f"WHERE c.topic_id IN ({marks}) AND l.mode IN ('learn','review','ahead') AND l.user_id!=? "
-        f"GROUP BY l.user_id, c.topic_id", (course_id, *topic_ids, viewer["id"])).fetchall()
+        f"SELECT p.user_id, c.topic_id, MIN(COALESCE(p.introduced_at, p.last_review, 0)) AS first_at FROM cards c "
+        f"JOIN card_progress p ON p.card_id=c.id AND p.state!='new' "
+        f"JOIN course_members m ON m.user_id=p.user_id AND m.course_id=? AND m.share_progress=1 "
+        f"WHERE c.topic_id IN ({marks}) AND p.user_id!=? "
+        f"GROUP BY p.user_id, c.topic_id", (course_id, *topic_ids, viewer["id"])).fetchall()
     if not rows:
         return {}
     i_blocked, blocked_me = _block_sets(con, viewer["id"])

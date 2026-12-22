@@ -109,7 +109,7 @@ def import_any(
         if kind in ("json", "comed"):
             try:
                 deck, media = deck_json.read_bundle(path, kind)
-                res = deck_json.import_deck(con, user, deck, media, mode="into" if mode == "into" else "course",
+                res = deck_json.import_deck(con, user, deck, media, mode=mode if mode in ("into", "quiz") else "course",
                                             course_id=int(course_id) if course_id else None, dry_run=dry_run)
             except deck_json.DeckError as e:
                 raise HTTPException(400, {"code": e.args[0], "detail": e.detail})

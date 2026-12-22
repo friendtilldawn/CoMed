@@ -43,9 +43,34 @@ export default function FixPage() {
         <button className={status === 'open' ? 'on' : ''} onClick={() => setStatus('open')}>{t('fix_open')}</button>
         <button className={status === 'closed' ? 'on' : ''} onClick={() => setStatus('closed')}>{t('fix_closed')}</button>
       </div>
+      {status === 'open' && data?.disabled?.length > 0 && (
+        <section className="fix-off">
+          <h2 className="section-title"><Icon name="eyeoff" size={18} /> {t('turned_off_n', { n: data.disabled.length })}</h2>
+          <ul className="fix-list">
+            {data.disabled.map((c) => (
+              <li key={c.card_id} className="panel fix-card off">
+                <p className="small muted fix-ctx">
+                  {c.course_icon} {c.course_title} › {c.system_icon} {c.system_name} › <Link to={`/topics/${c.topic_id}?tab=cards`}>{c.topic_name}</Link>
+                </p>
+                <p className="fix-front"><b>{c.front || '—'}</b></p>
+                <p className="small muted">{t('off_by', { name: c.by_name || '—' })} · {timeAgo(c.disabled_at, lang)}{c.disabled_note && <> · <span className="fix-note">{c.disabled_note}</span></>}</p>
+                <div className="row-actions">
+                  <button className="btn btn-small btn-ghost" onClick={() => openEditor(c)}><Icon name="edit" size={16} /> {t('edit_card')}</button>
+                  <button className="btn btn-small btn-primary" onClick={() => act(() => api.post(`/api/cards/${c.card_id}/disable`, { value: false }), t('card_back_on'))}>
+                    <Icon name="eye" size={16} /> {t('turn_back_on')}
+                  </button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
       {error ? <ErrorBox error={error} onRetry={reload} /> : loading && !data ? <Spinner /> : !data.cards.length ? (
-        <Empty icon="check" title={status === 'open' ? t('fix_empty') : t('fix_empty_closed')}>{status === 'open' ? t('fix_empty_hint') : null}</Empty>
+        data.disabled?.length ? null : (
+        <Empty icon="check" title={status === 'open' ? t('fix_empty') : t('fix_empty_closed')}>{status === 'open' ? t('fix_empty_hint') : null}</Empty>)
       ) : (
+        <>
+        {data.disabled?.length > 0 && <h2 className="section-title">{t('reported_n', { n: data.cards.length })}</h2>}
         <ul className="fix-list">
           {data.cards.map((c) => (
             <li key={c.card_id} className="panel fix-card">
@@ -66,6 +91,7 @@ export default function FixPage() {
                   </li>
                 ))}
               </ul>
+              {c.disabled && <p className="small muted"><Icon name="eyeoff" size={14} /> {t('turned_off')}</p>}
               {status === 'open' && (
                 <div className="row-actions">
                   <button className="btn btn-small btn-ghost" onClick={() => openEditor(c)}><Icon name="edit" size={16} /> {t('edit_card')}</button>
@@ -79,6 +105,7 @@ export default function FixPage() {
             </li>
           ))}
         </ul>
+        </>
       )}
       <CardEditor open={!!editing} onClose={() => setEditing(null)} topicId={editing?.topic_id} card={editing} onSaved={() => reload()} />
     </div>

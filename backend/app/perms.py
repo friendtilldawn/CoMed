@@ -125,6 +125,21 @@ def can_edit(con, user, course, perm="cards") -> bool:
     return perm in course_perms(con, user, course)
 
 
+def can_preview(con, user, course) -> bool:
+    """Listed courses behind a code (or closed): anyone may look at the structure, not the content."""
+    return is_listed(course) and join_policy(course) in ("code", "closed") and not can_view(con, user, course)
+
+
+def view_or_preview(con, user, course_id):
+    """(course, preview): preview=True means show names and counts only, never cards, notes or questions."""
+    c = get_course(con, course_id)
+    if can_view(con, user, c):
+        return c, False
+    if can_preview(con, user, c):
+        return c, True
+    raise HTTPException(404, "not_found")
+
+
 def require_view(con, user, course_id):
     c = get_course(con, course_id)
     if not can_view(con, user, c):
