@@ -180,7 +180,7 @@ Everything the app stores (database, uploaded PDFs, Anki media) lives in that da
 
 ### Option A: GitHub builds the image (recommended; easy updates)
 
-1. Create a GitHub repository (e.g. `comed`) and upload this whole folder to it. The included workflow `.github/workflows/docker-publish.yml` builds the image automatically on each push, for both amd64 and arm64.
+1. Create a GitHub repository (e.g. `comed`) and upload this whole folder to it. The included workflow `.github/workflows/docker-publish.yml` builds the image automatically on each push, for amd64 (what TrueNAS SCALE runs on).
 2. Wait for the **Actions** tab to show a green check. The image will be at `ghcr.io/<your-username>/comed:latest`.
 3. On GitHub: your profile → **Packages** → `comed` → **Package settings** → **Change visibility → Public**. Otherwise TrueNAS can't pull it without credentials.
 4. In TrueNAS: **Apps → Discover Apps → ⋮ (next to *Custom App*) → Install via YAML**. Paste the contents of `truenas-app.yaml`, replace `YOUR_GITHUB_USERNAME` and the pool name, and save.
@@ -381,7 +381,7 @@ cd backend && pip install -r requirements.txt && DATA_DIR=./data uvicorn app.mai
 cd frontend && npm install && npm run dev      # http://localhost:5173 (proxies /api to :8000)
 ```
 
-API docs are at `/api/docs` while the app is running.
+API docs are at `/api/docs` if you start the server with `COMED_API_DOCS=1`. The developer guide is [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md).
 
 ## Ideas for next versions
 

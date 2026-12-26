@@ -295,7 +295,7 @@ export function CoursePage() {
               </button>
             )}
           </div>
-          <h1>{c.title}</h1>
+          <h1 className={/\S{18}/.test(c.title) ? 'long-word' : undefined}>{c.title}</h1>
           <p className="small muted">
             {c.visibility === 'featured' ? t('by_provider') : t('by_user', { name: c.owner_name })} · {c.members_count} {t('members_lc')}
           </p>

@@ -293,6 +293,8 @@ def update_topic(topic_id: int, data: TopicIn, user=Depends(get_current_user), c
         edit_system(con, user, data.system_id)
         con.execute("UPDATE topics SET system_id=?, position=? WHERE id=?",
                     (data.system_id, next_position(con, "topics", "system_id=?", (data.system_id,)), topic_id))
+        for table in ("notes", "resources", "videos"):  # listed (and deleted) with the topic they belong to
+            con.execute(f"UPDATE {table} SET system_id=? WHERE topic_id=?", (data.system_id, topic_id))
     _index_topic(con, topic_id)
     return {"ok": True}
 

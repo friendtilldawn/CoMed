@@ -1,4 +1,4 @@
-"""CoMed deck format ("comed-deck" v1): JSON, or a .comed zip holding deck.json plus a media/ folder.
+"""CoMed deck format ("comed-deck" v2): JSON, or a .comed zip holding deck.json plus a media/ folder.
 
     course → subtopics → roadmap (topics) → cards, each with an optional stable "id" so importing
     an updated file updates the same items (and keeps everyone's progress) instead of duplicating.
@@ -14,6 +14,7 @@ import re
 import secrets
 import uuid
 import zipfile
+from collections import Counter
 from urllib.parse import unquote
 
 from .common import infer_category_from_tags, next_position, normalize_category, parse_skdi, skdi_from_tags, skdi_rank
@@ -21,7 +22,7 @@ from .db import MEDIA_DIR, now
 from .emoji_guess import guess_emoji
 
 FORMAT = "comed-deck"
-VERSION = 1
+VERSION = 2  # 2: "unit" labels on subtopics, and questions that move between quiz topics (v1 apps would copy them)
 KINDS = ("disease", "skill", "physiology")
 NOTE_KINDS = ("full", "summary")
 RESOURCE_KINDS = ("guideline", "textbook", "journal", "other")  # same as the app's resource kinds
@@ -150,9 +151,11 @@ def validate(deck: dict) -> dict:
             if not isinstance(tp, dict):
                 raise DeckError("deck_bad_field", tw)
             kind = (tp.get("kind") or "disease").strip().lower()
+            unit = tp.get("unit") if tp.get("unit") is not None else tp.get("section")
             topic = {"id": _s(tp.get("id"), f"{tw}.id", 120), "title": _s(tp.get("title") or tp.get("name"), f"{tw}.title", 200, True).strip(),
                      "kind": kind if kind in KINDS else "disease", "description": _s(tp.get("description"), f"{tw}.description", 4000),
                      "skdi": parse_skdi(tp.get("skdi")),
+                     "unit": None if unit is None else _s(unit, f"{tw}.unit", 120).strip(),  # None: the file doesn't say
                      "notes": _notes(tp.get("notes"), tw), "resources": _resources(tp.get("resources"), tw),
                      "videos": _videos(tp.get("videos"), tw), "cards": []}
             for k, cd in enumerate(_list(tp.get("cards"), f"{tw}.cards")):
@@ -270,13 +273,15 @@ def _card_refs(con, cid, refs):
 def _import_quiz(con, cid, quiz, m, stats):
     import json as _json
     stats.setdefault("quiz_topics", {"new": 0, "updated": 0})
-    for spos, s in enumerate(quiz):
+    taken = {s["id"] for s in quiz if s["id"]}
+    set_ids = []
+    for s in quiz:
         linked = _linked_system(con, cid, s.get("topic"))
         row = None
         if s["id"]:
             row = con.execute("SELECT id FROM quiz_sets WHERE course_id=? AND ext_id=?", (cid, s["id"])).fetchone()
         if not row:
-            row = con.execute("SELECT id FROM quiz_sets WHERE course_id=? AND lower(name)=lower(?)", (cid, s["name"])).fetchone()
+            row = _by_name(con.execute("SELECT id, ext_id FROM quiz_sets WHERE course_id=? AND lower(name)=lower(?) ORDER BY id", (cid, s["name"])), taken)
         if row:
             set_id = row["id"]
             con.execute("UPDATE quiz_sets SET name=?, icon=COALESCE(NULLIF(?, ''), icon), skdi=COALESCE(?, skdi), "
@@ -292,6 +297,10 @@ def _import_quiz(con, cid, quiz, m, stats):
                                   next_position(con, "quiz_sets", "course_id=?", (cid,)), s["id"] or _new_id(s["name"]), linked, now(),
                                   1 if s["endless_only"] else 0)).lastrowid
             stats["quiz_topics"]["new"] += 1
+        set_ids.append(set_id)
+    _file_order(con, "quiz_sets", cid, set_ids)
+    times = Counter(q["id"] for s in quiz for q in s["questions"] if q["id"])
+    for s, set_id in zip(quiz, set_ids):
         for qpos, q in enumerate(s["questions"]):
             cards = _card_refs(con, cid, q["cards"])
             notes = [r[0] for title in q["notes"] for r in con.execute("SELECT id FROM notes WHERE course_id=? AND title=? AND private_to IS NULL", (cid, title))]
@@ -301,11 +310,17 @@ def _import_quiz(con, cid, quiz, m, stats):
             qrow = None
             if q["id"]:
                 qrow = con.execute("SELECT id FROM questions WHERE set_id=? AND ext_id=?", (set_id, q["id"])).fetchone()
+                if not qrow and times[q["id"]] == 1:
+                    # In another quiz topic of this course: it moved, and people's answers move with it. An id like "q1" can
+                    # belong to a different question elsewhere, so either the file has that topic too, or the text is the same.
+                    found = con.execute("SELECT q.id FROM questions q JOIN quiz_sets s ON s.id=q.set_id WHERE s.course_id=? AND q.ext_id=? "
+                                        f"AND (q.stem=? OR q.set_id IN ({','.join('?' * len(set_ids))}))", (cid, q["id"], vals[2], *set_ids)).fetchall()
+                    qrow = found[0] if len(found) == 1 else None
             if not qrow:
                 qrow = con.execute("SELECT id FROM questions WHERE set_id=? AND stem=?", (set_id, vals[2])).fetchone()
             if qrow:
-                con.execute("UPDATE questions SET type=?, format=?, stem=?, options=?, answer=?, explanation=?, card_ids=?, note_ids=?, "
-                            "position=?, updated_at=? WHERE id=?", (*vals, qpos, now(), qrow["id"]))
+                con.execute("UPDATE questions SET set_id=?, type=?, format=?, stem=?, options=?, answer=?, explanation=?, card_ids=?, note_ids=?, "
+                            "position=?, updated_at=? WHERE id=?", (set_id, *vals, qpos, now(), qrow["id"]))
                 stats["questions"]["updated"] += 1
             else:
                 con.execute("INSERT INTO questions(set_id, type, format, stem, options, answer, explanation, card_ids, note_ids, position, ext_id, created_at, updated_at) "
@@ -441,14 +456,22 @@ def import_deck(con, user, deck: dict, media: dict | None = None, mode: str = "c
         m = _Media(media or {}, write=not dry_run, con=con, course_id=cid)
         if mode == "course":
             _materials(con, None, None, c, m, course_id=cid)
-        for spos, st in enumerate(d["subtopics"] if mode != "quiz" else []):
-            sid = _upsert_subtopic(con, cid, st, spos, mode, course_icon, stats)
-            _materials(con, sid, None, st, m)
+        subtopics = d["subtopics"] if mode != "quiz" else []
+        roadmaps = [tp for st in subtopics for tp in st["roadmap"]]
+        taken = {x["id"] for x in subtopics if x["id"]}, {x["id"] for x in roadmaps if x["id"]}
+        listed = {(kind, x["id"]): {r["url"] for r in x["resources"]}
+                  for kind, items in (("system", subtopics), ("topic", roadmaps)) for x in items if x["id"]}
+        sids = []
+        for st in subtopics:
+            sid = _upsert_subtopic(con, cid, st, taken[0], course_icon, stats)
+            sids.append(sid)
+            _materials(con, sid, None, st, m, course_id=cid, listed=listed)
             for tpos, tp in enumerate(st["roadmap"]):
-                tid = _upsert_topic(con, cid, sid, tp, tpos, stats)
-                _materials(con, sid, tid, tp, m)
+                tid = _upsert_topic(con, cid, sid, tp, tpos, taken[1], stats)
+                _materials(con, sid, tid, tp, m, course_id=cid, listed=listed)
                 for kpos, card in enumerate(tp["cards"]):
                     _upsert_card(con, cid, tid, card, kpos, m, stats)
+        _file_order(con, "systems", cid, sids)
         stats.setdefault("questions", {"new": 0, "updated": 0})
         if d.get("quiz"):
             _import_quiz(con, cid, d["quiz"], m, stats)
@@ -475,46 +498,69 @@ def _new_id(name: str) -> str:
     return f"{slug}-{secrets.token_hex(3)}"
 
 
-def _upsert_subtopic(con, cid, st, pos, mode, course_icon, stats) -> int:
+def _by_name(rows, taken):
+    """The item to update when the file's id isn't in the course yet: the first one with the same name,
+    but never one that the file lists under another id."""
+    return next((r for r in rows if r["ext_id"] not in taken), None)
+
+
+def _file_order(con, table, cid, ids):
+    """Topics (or quiz topics) follow the file's order. Ones that aren't in the file stay right after
+    the topic they followed."""
+    ids = list(dict.fromkeys(ids))
+    after, last = {None: []}, None
+    for (rid,) in con.execute(f"SELECT id FROM {table} WHERE course_id=? ORDER BY position, id", (cid,)).fetchall():
+        if rid in ids:
+            last = rid
+        else:
+            after.setdefault(last, []).append(rid)
+    for pos, rid in enumerate(after[None] + [x for i in ids for x in (i, *after.get(i, []))]):
+        con.execute(f"UPDATE {table} SET position=? WHERE id=?", (pos, rid))
+
+
+def _upsert_subtopic(con, cid, st, taken, course_icon, stats) -> int:
     row = None
     if st["id"]:
         row = con.execute("SELECT * FROM systems WHERE course_id=? AND ext_id=?", (cid, st["id"])).fetchone()
     if not row:
-        row = con.execute("SELECT * FROM systems WHERE course_id=? AND lower(name)=lower(?)", (cid, st["name"])).fetchone()
+        row = _by_name(con.execute("SELECT * FROM systems WHERE course_id=? AND lower(name)=lower(?) ORDER BY id", (cid, st["name"])), taken)
     icon = st["emoji"] or None
     if row:
         con.execute("UPDATE systems SET name=?, icon=COALESCE(?, icon), color=COALESCE(NULLIF(?, ''), color), "
-                    "description=CASE WHEN ?!='' THEN ? ELSE description END, ext_id=COALESCE(?, ext_id)"
-                    + (", position=?" if mode == "course" else "") + " WHERE id=?",
-                    (st["name"], icon, st["color"], st["description"], st["description"], st["id"] or None,
-                     *((pos,) if mode == "course" else ()), row["id"]))
+                    "description=CASE WHEN ?!='' THEN ? ELSE description END, ext_id=COALESCE(?, ext_id) WHERE id=?",
+                    (st["name"], icon, st["color"], st["description"], st["description"], st["id"] or None, row["id"]))
         stats["subtopics"]["updated"] += 1
         return row["id"]
     stats["subtopics"]["new"] += 1
-    position = pos if mode == "course" else next_position(con, "systems", "course_id=?", (cid,))
     return con.execute(
         "INSERT INTO systems(course_id, name, icon, color, position, description, ext_id, created_at) VALUES (?,?,?,?,?,?,?,?)",
-        (cid, st["name"], icon or guess_emoji(st["name"], "📘", avoid=course_icon), st["color"] or "#46617A", position,
-         st["description"], st["id"] or _new_id(st["name"]), now())).lastrowid
+        (cid, st["name"], icon or guess_emoji(st["name"], "📘", avoid=course_icon), st["color"] or "#46617A",
+         next_position(con, "systems", "course_id=?", (cid,)), st["description"], st["id"] or _new_id(st["name"]), now())).lastrowid
 
 
-def _upsert_topic(con, cid, sid, tp, pos, stats) -> int:
+def _upsert_topic(con, cid, sid, tp, pos, taken, stats) -> int:
     row = None
     if tp["id"]:
         row = con.execute("SELECT t.* FROM topics t JOIN systems s ON s.id=t.system_id WHERE s.course_id=? AND t.ext_id=?",
                           (cid, tp["id"])).fetchone()
     if not row:
-        row = con.execute("SELECT * FROM topics WHERE system_id=? AND lower(name)=lower(?)", (sid, tp["title"])).fetchone()
+        row = _by_name(con.execute("SELECT * FROM topics WHERE system_id=? AND lower(name)=lower(?) ORDER BY id", (sid, tp["title"])), taken)
     skdi = tp.get("skdi") or _skdi_of_cards(tp)
     if row:
-        con.execute("UPDATE topics SET system_id=?, name=?, kind=?, position=?, description=CASE WHEN ?!='' THEN ? ELSE description END, "
+        moved = row["system_id"] != sid
+        # Without "unit" in the file the label stays, unless it belonged to the topic this subtopic just left.
+        unit = tp["unit"] if tp["unit"] is not None else "" if moved else row["unit"] or ""
+        con.execute("UPDATE topics SET system_id=?, name=?, unit=?, kind=?, position=?, description=CASE WHEN ?!='' THEN ? ELSE description END, "
                     "ext_id=COALESCE(?, ext_id), skdi=COALESCE(?, skdi) WHERE id=?",
-                    (sid, tp["title"], tp["kind"], pos, tp["description"], tp["description"], tp["id"] or None, skdi, row["id"]))
+                    (sid, tp["title"], unit, tp["kind"], pos, tp["description"], tp["description"], tp["id"] or None, skdi, row["id"]))
+        if moved:  # its notes, guidelines and videos go along
+            for table in ("notes", "resources", "videos"):
+                con.execute(f"UPDATE {table} SET system_id=? WHERE topic_id=?", (sid, row["id"]))
         stats["topics"]["updated"] += 1
         return row["id"]
     stats["topics"]["new"] += 1
     return con.execute("INSERT INTO topics(system_id, name, unit, kind, position, description, ext_id, created_at, skdi) VALUES (?,?,?,?,?,?,?,?,?)",
-                       (sid, tp["title"], "", tp["kind"], pos, tp["description"], tp["id"] or _new_id(tp["title"]), now(), skdi)).lastrowid
+                       (sid, tp["title"], tp["unit"] or "", tp["kind"], pos, tp["description"], tp["id"] or _new_id(tp["title"]), now(), skdi)).lastrowid
 
 
 def _skdi_of_cards(tp) -> str | None:
@@ -569,7 +615,7 @@ def _upsert_card(con, cid, tid, card, pos, m, stats):
             con.execute("DELETE FROM cards WHERE id=?", (r["id"],))
 
 
-def _materials(con, sid, tid, item, m, course_id=None):
+def _materials(con, sid, tid, item, m, course_id=None, listed=None):
     scope = "topic_id=?" if tid else "system_id=? AND topic_id IS NULL" if sid else "course_id=? AND system_id IS NULL"
     key = tid if tid else sid if sid else course_id
     for n in item["notes"]:
@@ -584,6 +630,16 @@ def _materials(con, sid, tid, item, m, course_id=None):
         row = con.execute(f"SELECT id FROM resources WHERE {scope} AND private_to IS NULL AND (url=? AND ?!='' OR title=?)",
                           (key, r["url"], r["url"], r["title"])).fetchone()
         vals = (r["kind"], r["title"], r["organization"], r["year"], r["url"], r["description"])
+        if not row and listed and r["url"]:
+            # On another topic or subtopic of the file, which no longer lists it there: it moved here.
+            row = next((x for x in con.execute(
+                "SELECT r.id, r.topic_id, s.ext_id AS system_ext, t.ext_id AS topic_ext FROM resources r JOIN systems s ON s.id=r.system_id "
+                "LEFT JOIN topics t ON t.id=r.topic_id WHERE s.course_id=? AND r.url=? AND r.private_to IS NULL "
+                "ORDER BY (r.topic_id IS NULL)=? DESC, r.id", (course_id, r["url"], tid is None)).fetchall()
+                if r["url"] not in listed.get(("topic", x["topic_ext"]) if x["topic_id"] else ("system", x["system_ext"]), {r["url"]})), None)
+            if row:
+                con.execute("UPDATE resources SET system_id=?, topic_id=?, position=? WHERE id=?",
+                            (sid, tid, next_position(con, "resources", scope, (key,)), row["id"]))
         if row:
             con.execute("UPDATE resources SET kind=?, title=?, organization=?, year=?, url=?, description=? WHERE id=?", (*vals, row["id"]))
         else:
@@ -651,6 +707,8 @@ def export_course(con, course_id: int) -> tuple[dict, set]:
             tp = {"id": _ensure_ext(con, "topics", t, t["name"]), "title": t["name"], "kind": t["kind"] or "disease"}
             if t["skdi"]:
                 tp["skdi"] = t["skdi"]
+            if t["unit"]:
+                tp["unit"] = t["unit"]
             if t["description"]:
                 tp["description"] = t["description"]
             tp.update(mats(s["id"], t["id"]))

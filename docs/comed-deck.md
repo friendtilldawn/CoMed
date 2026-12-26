@@ -1,4 +1,4 @@
-# CoMed deck format (`comed-deck`, version 1)
+# CoMed deck format (`comed-deck`, version 2)
 
 A CoMed deck describes one **course** (a system, e.g. Neurologi) with its **subtopics** (e.g. Stroke),
 each subtopic's **roadmap** of topics in study order (e.g. Stroke iskemik → Stroke hemoragik), and the
@@ -50,7 +50,9 @@ A longer example with notes, a guideline, a video, an HTML card and an image is 
 
 ## Fields
 
-**Top level**: `format` (`"comed-deck"`), `version` (`1`), `course`, `subtopics`.
+**Top level**: `format` (`"comed-deck"`), `version` (`1` or `2`), `course`, `subtopics`, `quiz`.
+
+Version 2 (CoMed 1.7.1) adds `unit` and lets questions and guidelines move to another topic; see [Updating](#updating). Version 1 files still import. An older CoMed refuses a version 2 file, because it would copy the moved questions instead of moving them.
 
 **course**
 | Field | Required | Notes |
@@ -62,7 +64,9 @@ A longer example with notes, a guideline, a video, an HTML card and an image is 
 
 **subtopics[]**: `id`, `name` (required), `emoji`, `color`, `description`, `notes`, `resources`, `videos`, `roadmap`.
 
-**roadmap[]** (topics, in study order): `id`, `title` (required), `kind` (`disease` · `skill` · `physiology`), `skdi` (`4A` · `4B` · `3A` · `3B` · `2` · `1`), `description`, `notes`, `resources`, `videos`, `cards`. If `skdi` is left out, a card tag like `SKDI::4A` or `skdi-3b` sets it (the highest level found). With the SKDI study rule on, topics are ordered 4 → 3 → 2 → 1 inside each section.
+**roadmap[]** (topics, in study order): `id`, `title` (required), `kind` (`disease` · `skill` · `physiology`), `skdi` (`4A` · `4B` · `3A` · `3B` · `2` · `1`), `unit`, `description`, `notes`, `resources`, `videos`, `cards`. If `skdi` is left out, a card tag like `SKDI::4A` or `skdi-3b` sets it (the highest level found). With the SKDI study rule on, topics are ordered 4 → 3 → 2 → 1 inside each section.
+
+`unit` is the section label on the roadmap (the dark pill, e.g. "Hipertiroid"). Neighbours with the same `unit` share one label. `""` means no label. If `unit` is left out, an existing label stays, except when the item moves to another topic.
 
 **cards[]**
 | Field | Required | Notes |
@@ -113,6 +117,11 @@ Add `"endless_only": true` to a quiz topic to make it a **question bank for endl
 
 - Items are matched by `id` first, then by name (subtopics, topics) or identical front text (cards).
 - Matching items are updated; new ones are added; anything in the course that isn't in the file is left alone.
+- **Reorganising.** Keep the `id`s and put items where you want them: a roadmap item under another subtopic, a card under
+  another roadmap item, a question under another quiz topic, a guideline (same `url`) on another item. They move, with
+  everyone's progress and answers. To split something, keep the old `id` on one part and give the others new ones.
+- Subtopics and quiz topics take the order of the file. Ones that aren't in the file stay right after the one they followed.
+- Question ids only have to be unique inside their quiz topic, but a question can only move if its id is unique in the file.
 - Review progress belongs to the card, so it survives updates.
 - Images: in a `.comed` file, put them in `media/` and write `![ECG](media/ecg.png)` (Markdown) or
   `<img src="media/ecg.png">` (HTML). PNG, JPG, GIF, WebP and MP3/M4A/OGG/WAV audio are accepted. CoMed
