@@ -4,7 +4,7 @@ How CoMed's code is organised, how to run it on your own computer, and how to ch
 
 `README.md` covers what the app does and how to deploy it. `docs/comed-deck.md` covers the deck file format. This file covers the code.
 
-> **Which version this describes:** CoMed 1.9.0 (26 December 2026, database schema 7). [Section 13](#13-what-changed-in-181-and-190) lists what the last two versions changed.
+> **Which version this describes:** CoMed 1.9.1 (26 December 2026, database schema 7). [Section 13](#13-what-changed-in-181-and-190) lists what the last two versions changed.
 
 ## Contents
 
@@ -593,6 +593,13 @@ sudo docker pull ghcr.io/friendtilldawn/comed:latest
 **Backups:** the download in Admin → Overview only holds the database. PDFs and images are in `/data/files` and `/data/media`, so TrueNAS snapshots of the whole dataset are the real backup.
 
 ## 13. What changed in 1.8.1 and 1.9.0
+
+### 1.9.1 (26 December 2026)
+
+| Area | Change | Affects section |
+|---|---|---|
+| Roadmaps | `usePathTop()` in `PathView.jsx` measures the first stop's label and leaves enough room above it, so a tall label (Start, a long name, SKDI, stars, score) no longer sticks out of the top of the quiz or learning map. | 9 |
+| Quiz map | Locked quiz topics look like locked subtopics (grey bubble, lock, grey label); topics without questions yet are greyed too. SKDI chips and stars beside locked stops turn grey on both maps. | 9 |
 
 ### 1.9.0 (26 December 2026)
 

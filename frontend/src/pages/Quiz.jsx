@@ -7,7 +7,7 @@ import SortableList from '../components/SortableList'
 import { AiPromptButton } from '../components/AiPrompt'
 import { Stars } from '../components/Stars'
 import { captureStreak, StreakCelebration } from '../components/Celebrate'
-import { connectorPath, LIP, NODE, RING_BOX, RING_R, ROW, SWAY } from '../components/PathView'
+import { connectorPath, LIP, NODE, RING_BOX, RING_R, ROW, SWAY, usePathTop } from '../components/PathView'
 import RichEditor from '../components/RichEditor'
 import { SKDI_LEVELS, SkdiChip } from '../components/Skdi'
 import { useStudyClock } from '../components/studyClock'
@@ -141,10 +141,11 @@ function QuizPath({ sets, nextId, onOpen, endless, course, onEndlessLocked, canE
     return () => ro.disconnect()
   }, [])
   const sway = Math.min(110, Math.max(60, width / 2 - 90))
-  const nodes = sets.map((s, i) => ({ s, y: 28 + i * ROW, x: SWAY[i % SWAY.length] * sway }))
+  const top = usePathTop(wrapRef)
+  const nodes = sets.map((s, i) => ({ s, y: top + i * ROW, x: SWAY[i % SWAY.length] * sway }))
   const showEndless = endless?.total > 0
-  const end = showEndless ? { y: 28 + sets.length * ROW, x: SWAY[sets.length % SWAY.length] * sway } : null
-  const height = 28 + (sets.length + (showEndless ? 1 : 0)) * ROW
+  const end = showEndless ? { y: top + sets.length * ROW, x: SWAY[sets.length % SWAY.length] * sway } : null
+  const height = top + (sets.length + (showEndless ? 1 : 0)) * ROW
   const cx = width / 2
   return (
     <div className="path quiz-path" ref={wrapRef} style={{ height }}>

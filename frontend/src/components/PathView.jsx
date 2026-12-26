@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { api } from '../api'
 import { useT, useToast } from '../context'
@@ -10,6 +10,18 @@ import { Modal } from './ui'
 export const NODE = 68
 export const ROW = 128
 const HEADER = 72
+
+/** Room above the first bubble, so a tall label beside it (Start, a two-line name, SKDI, stars, score)
+ *  never sticks out of the top of the card. Measured after each render; only changes when it has to. */
+export function usePathTop(wrapRef, enabled = true) {
+  const [top, setTop] = useState(28)
+  useLayoutEffect(() => {
+    const el = enabled && wrapRef.current?.querySelector('.path-node-wrap .path-text')
+    const need = el ? Math.max(28, Math.ceil(el.offsetHeight / 2 - (NODE + LIP) / 2) + 16) : 28
+    if (need !== top) setTop(need)
+  })
+  return top
+}
 // Bubbles zig-zag centre → right → centre → left, so every connector has a level stretch for its heartbeat.
 export const SWAY = [0, 0.62, 0, -0.62]
 export const LIP = 6 // the 3D edge under each bubble
@@ -63,9 +75,10 @@ export default function PathView({ topics, onChanged, canEdit, onLocked, finale,
   }, [])
 
   const sway = Math.min(110, Math.max(60, width / 2 - 90))
+  const top = usePathTop(wrapRef, !(topics[0]?.unit)) // a section label on top already leaves room
   const layout = useMemo(() => {
     const items = []
-    let y = 28
+    let y = topics[0]?.unit ? 28 : top
     let unit = null
     topics.forEach((topic, i) => {
       if ((topic.unit || '') !== unit) {
@@ -83,7 +96,7 @@ export default function PathView({ topics, onChanged, canEdit, onLocked, finale,
       y += ROW + 8
     }
     return { items, height: y }
-  }, [topics, sway, !!finale])
+  }, [topics, sway, !!finale, top])
 
   const nodes = layout.items.filter((i) => i.type === 'node')
   // Previewing a code-only course: free subtopics open as usual, the rest ask for the code.

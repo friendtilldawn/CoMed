@@ -4564,7 +4564,8 @@ p.join-gate { display: flex; align-items: center; gap: 0.5rem; }
 .quiz-tools { margin-bottom: 4px; }
 .quiz-tools .btn.on { background: var(--brand-soft); color: var(--brand-ink); }
 .quiz-face .quiz-emoji { font-size: 1.9rem; line-height: 1; }
-.quiz-empty .path-face { filter: grayscale(0.85); opacity: 0.75; }
+/* quiz topics without questions yet: greyed like a locked bubble on the learning roadmap */
+.quiz-empty .quiz-emoji { filter: grayscale(1); opacity: 0.45; }
 .quiz-sheet { display: grid; gap: 10px; }
 .quiz-sheet p { margin: 0; }
 .emoji-input { width: 5.5rem; text-align: center; font-size: 1.2rem; }
@@ -4923,7 +4924,7 @@ mark.hl-pink { background: color-mix(in srgb, var(--hl-pink) 75%, transparent); 
 [data-theme='dark'] .stars .icon.on { fill: #f6c445; }
 .path-stars { display: flex; margin: 2px 0; }
 .label-left .path-stars { justify-content: flex-end; }
-.quiz-locked .path-face { filter: grayscale(1); opacity: 0.6; }
+/* locked quiz topics look exactly like locked subtopics: grey bubble, lock, grey label */
 .endless-node .path-face { background: linear-gradient(135deg, #2b2d5e, #6a3d8f); color: #fff; }
 .endless-node.status-locked .path-face { filter: grayscale(1); opacity: 0.55; }
 .endless-symbol { font-size: 2rem; font-weight: 800; line-height: 1; }
@@ -5245,3 +5246,7 @@ mark.hl-pink { background: color-mix(in srgb, var(--hl-pink) 75%, transparent); 
 .tg-flash { margin-top: 8px; }
 .tg-play .reveal-bar { gap: 8px; }
 .tg-no { background: var(--surface); border: 1.5px solid var(--line); color: var(--ink); }
+
+/* locked or not-yet-filled stops on both roadmaps: no colour left beside them either */
+.path-node-wrap.status-locked .path-skdi, .path-node-wrap.status-locked .path-stars { filter: grayscale(1); opacity: 0.6; }
+.path-node-wrap.status-locked .path-meta { opacity: 0.85; }
