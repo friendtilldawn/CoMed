@@ -25,8 +25,40 @@ export function usePathTop(wrapRef, enabled = true) {
 // Bubbles zig-zag centre → right → centre → left, so every connector has a level stretch for its heartbeat.
 export const SWAY = [0, 0.62, 0, -0.62]
 export const LIP = 6 // the 3D edge under each bubble
-// One heartbeat drawn upright on the flat middle stretch of a connector: [t along the run, y offset px]
-const BEAT = [[0, 0], [0.22, 0], [0.3, -3], [0.36, 0], [0.42, 0], [0.47, 3], [0.53, -13], [0.59, 6], [0.64, 0], [0.76, -4], [0.86, 0], [1, 0]]
+// One sinus beat on the flat middle stretch of a connector, read left to right: [t along the run, y offset px,
+// Bézier controls]. P and T are rounded waves (curves); the QRS stays sharp, like a real trace.
+const BEAT = [
+  [0, 0],
+  [0.17, 0],
+  [0.25, -3.4, [0.2, 0], [0.22, -3.4]], // P wave
+  [0.33, 0, [0.28, -3.4], [0.3, 0]],
+  [0.41, 0], // PR segment
+  [0.455, 2.6], [0.515, -14], [0.575, 6.5], [0.615, 0], // QRS
+  [0.665, 0], // ST segment
+  [0.775, -4.8, [0.7, 0], [0.735, -4.8]], // T wave: slower up than down
+  [0.87, 0, [0.815, -4.8], [0.84, 0]],
+  [1, 0],
+]
+
+/** The beat between x = L and L + w on baseline y. Going right to left it's drawn backwards, so it still reads left to right. */
+function beatPath(L, w, y, backwards, f) {
+  const X = (t) => f(L + w * t)
+  const Y = (o) => f(y + o)
+  let d = ''
+  if (!backwards) {
+    for (let i = 1; i < BEAT.length; i++) {
+      const [t, o, c1, c2] = BEAT[i]
+      d += c1 ? ` C${X(c1[0])} ${Y(c1[1])} ${X(c2[0])} ${Y(c2[1])} ${X(t)} ${Y(o)}` : ` L${X(t)} ${Y(o)}`
+    }
+  } else {
+    for (let i = BEAT.length - 1; i > 0; i--) {
+      const [, , c1, c2] = BEAT[i]
+      const [pt, po] = BEAT[i - 1]
+      d += c1 ? ` C${X(c2[0])} ${Y(c2[1])} ${X(c1[0])} ${Y(c1[1])} ${X(pt)} ${Y(po)}` : ` L${X(pt)} ${Y(po)}`
+    }
+  }
+  return d
+}
 // Progress ring: centred on the bubble *including* its 3D edge, with an even gap all round.
 export const RING_R = (NODE + LIP) / 2 + 7
 export const RING_BOX = Math.ceil(2 * (RING_R + 3))
@@ -51,10 +83,10 @@ export function connectorPath(x1, y1, x2, y2) {
   const a = x1 + s * r
   const run = Math.abs(dx) - 2 * r
   if (run >= 16) {
-    const w = Math.min(run, 46)
-    const start = a + s * (run - w) / 2
-    d += ` L${f(start)} ${f(ym)}`
-    for (const [t, o] of BEAT) d += ` L${f(start + s * w * t)} ${f(ym + o)}`
+    const w = Math.min(run, 50)
+    const start = a + s * (run - w) / 2 // where the beat begins, in the direction of travel
+    const L = s > 0 ? start : start - w
+    d += ` L${f(start)} ${f(ym)}` + beatPath(L, w, ym, s < 0, f)
   }
   d += ` L${f(x2 - s * r)} ${f(ym)} Q${f(x2)} ${f(ym)} ${f(x2)} ${f(ym + r)} L${f(x2)} ${f(y2)}`
   return d
@@ -209,7 +241,7 @@ function peerSentence(peers, t) {
 }
 
 /** Little faces on the bottom corner of a bubble: who is up to this topic. Hover or tap for names. */
-function PeerStack({ peers }) {
+export function PeerStack({ peers }) {
   const { t } = useT()
   const [open, setOpen] = useState(false)
   const ref = useRef(null)

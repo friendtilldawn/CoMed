@@ -4,7 +4,7 @@ How CoMed's code is organised, how to run it on your own computer, and how to ch
 
 `README.md` covers what the app does and how to deploy it. `docs/comed-deck.md` covers the deck file format. This file covers the code.
 
-> **Which version this describes:** CoMed 1.9.1 (26 December 2026, database schema 7). [Section 13](#13-what-changed-in-181-and-190) lists what the last two versions changed.
+> **Which version this describes:** CoMed 1.11.0 (26 December 2026, database schema 7). [Section 13](#13-what-changed-in-1100-and-1110) lists what the last two versions changed.
 
 ## Contents
 
@@ -20,7 +20,7 @@ How CoMed's code is organised, how to run it on your own computer, and how to ch
 10. [Recipes](#10-recipes)
 11. [Testing](#11-testing)
 12. [Release and deploy](#12-release-and-deploy)
-13. [What changed in 1.8.1 and 1.9.0](#13-what-changed-in-181-and-190)
+13. [What changed in 1.10.0 and 1.11.0](#13-what-changed-in-1100-and-1110)
 14. [Troubleshooting](#14-troubleshooting)
 
 ---
@@ -247,10 +247,10 @@ users ──< course_members >── courses ──< systems ──< topics ─�
 | Area | Tables |
 |---|---|
 | Accounts | `users`, `sessions`, `signup_invites`, `invite_redemptions`, `stage_tags` |
-| Courses | `courses`, `course_members`, `course_grants`, `course_join_codes`, `course_code_redemptions`, `bundles`, `bundle_courses` |
+| Courses | `courses`, `course_members`, `course_grants`, `course_join_codes`, `course_code_redemptions`, `bundles`, `bundle_courses`, `course_categories` |
 | Content | `systems`, `topics`, `cards`, `notes`, `resources`, `videos`, `deck_media` |
 | Study progress | `card_progress`, `review_log`, `user_topics`, `study_time`, `rotations` |
-| Quiz | `quiz_sets`, `questions`, `question_attempts`, `quiz_runs` |
+| Quiz | `quiz_sets`, `questions`, `question_attempts`, `quiz_runs`, `question_flags` (my starred questions), `question_reports` |
 | Personal and reports | `highlights`, `card_reports` |
 | Social | `friendships`, `blocks`, `messages`, `chat_groups`, `chat_group_members`, `group_messages`, `together_sessions`, `together_answers`, `together_results` |
 | Notifications | `notifications`, `notify_state`, `push_subscriptions` |
@@ -352,7 +352,7 @@ There are 208 operations. The complete list, with every field, is at `/api/docs`
 | `study.py` | Learn, review, drill, undo, Home, statistics, rotations | `/api/study/*` and others |
 | `quiz.py` | Quiz topics, questions, runs, endless mode | `/api/quiz-sets/*`, `/api/questions/*`, `/api/quiz-runs/*` |
 | `importer.py` | Import and export | `/api/import`, `/api/courses/{id}/export` |
-| `reports.py` | Reported cards, "Cards to fix" | `/api/reports`, `/api/cards/{id}/report` |
+| `reports.py` | Reported cards and quiz questions, "To fix" | `/api/reports`, `/api/cards/{id}/report`, `/api/questions/{id}/report` |
 | `highlights.py` | Personal highlights | `/api/highlights` |
 | `timing.py` | Study time | `/api/time` |
 | `bundles.py` | Packages and focus | `/api/bundles`, `/api/focus` |
@@ -592,35 +592,27 @@ sudo docker pull ghcr.io/friendtilldawn/comed:latest
 
 **Backups:** the download in Admin → Overview only holds the database. PDFs and images are in `/data/files` and `/data/media`, so TrueNAS snapshots of the whole dataset are the real backup.
 
-## 13. What changed in 1.8.1 and 1.9.0
+## 13. What changed in 1.10.0 and 1.11.0
 
-### 1.9.1 (26 December 2026)
-
-| Area | Change | Affects section |
-|---|---|---|
-| Roadmaps | `usePathTop()` in `PathView.jsx` measures the first stop's label and leaves enough room above it, so a tall label (Start, a long name, SKDI, stars, score) no longer sticks out of the top of the quiz or learning map. | 9 |
-| Quiz map | Locked quiz topics look like locked subtopics (grey bubble, lock, grey label); topics without questions yet are greyed too. SKDI chips and stars beside locked stops turn grey on both maps. | 9 |
-
-### 1.9.0 (26 December 2026)
+### 1.11.0 (26 December 2026)
 
 | Area | Change | Affects section |
 |---|---|---|
-| Group chats | New tables `chat_groups`, `chat_group_members` (with `last_read_id` for unread counts) and `group_messages` (`kind` text / system / together). New `routers/groups.py`. Outsiders get 404 for everything about a group. `/api/social/counts` adds group unread messages to `unread`. | 6, 8 |
-| System lines | Stored as `{"event": ..., ...}` in `meta` (groups and direct messages); the app words them with the `sys_<event>` strings, so each reader sees their own language. | 9 |
-| Direct messages | `messages` gains `kind`, `together_id` and `meta`. Only text messages can be unsent. The thread returns the chat's `streak` and active `together`; polling with `after` also returns `together_updates` so cards refresh. | 8 |
-| Do together | `together_sessions` (chat key `g:<id>` or `u:<lo>:<hi>`, fixed `item_ids`, `participants` snapshot, `status`, `done_day`), `together_answers` (first answer counts) and `together_results`. New `routers/together.py`. One active session per chat (409 `together_active`); only the starter cancels; done when every participant still in the chat has finished; the starter leaving a group cancels it. Everyone must pass `can_open` (course member, or previewer on a free item) when it starts and when they answer. | 7, 8 |
-| Streaks | A chat's streak counts consecutive `done_day`s, using the reader's time zone for "today". Quiz answers in a session also go into `question_attempts`, so they count towards personal streaks and goals. | 7 |
-| Frontend | `components/Together.jsx` (card, picker, `/together/:id` play screen); `pages/Messages.jsx` handles `/messages/g/:gid`, new group and group info. | 9 |
+| Featured categories | New table `course_categories` (`name_id`, `name_en`, `position`) and column `courses.category_id`. Admins and site editors (`require_editor`, like Discover order): `GET/POST /api/admin/course-categories`, `PATCH/DELETE /api/admin/course-categories/{id}`, `PUT /api/admin/course-categories/order`, `PUT /api/admin/course-categories/assign` (featured courses only). Deleting a category clears `category_id`; the courses stay featured. | 6, 8 |
+| Discover | `GET /api/courses/discover` returns `categories` (in order); featured courses carry `category_id`. The page groups Featured under those headings (*Other* last); the Discover order screen (`CourseOrder.jsx`) has the category editor and a category dropdown per featured course. | 9 |
+| Landing page | Separate package (`comed-site.zip`, not in this repo): a "try three case questions" run scored like the app, a notes / guidelines / videos section with screenshots, and the same rounded heartbeat as the app. | — |
 
-### 1.8.1 (26 December 2026)
+### 1.10.0 (26 December 2026)
 
 | Area | Change | Affects section |
 |---|---|---|
-| Free preview | `systems`, `topics` and `quiz_sets` gain `free_preview` (0/1). Editors set it with `free_preview` on the existing create/update endpoints, or `"free"` in deck files. | 6, 7 |
-| Access | New helpers in `perms.py`: `view_topic_free`, `view_system_free`, `view_card_free`, `view_or_free`, `row_is_free`, `set_is_free`, `free_topic_ids`. They return `(course, previewing)`; `previewing=True` means a non-member on a free item. Use them instead of `require_view` wherever a previewer may read a free item. | 5 |
-| Where free items open | Topic and subtopic pages, the cards list, one card, Learn and Review scoped to a free topic or subtopic, answer and skip, flag and hide, card reports (not editing), highlights, notes, note PDFs, guideline files, course materials (free items only), quiz topic, runs, practice, answers and finish. | 7 |
-| Never for previewers | Joining: `_ensure_member` is skipped when previewing, so studying a free card never joins the course. Course-wide items, endless mode, drills, personal items and editing stay member-only. Answer links (cards, notes) under a free question only list free items. | 5, 7 |
-| Pages | `GET /api/systems/{id}` returns the whole free topic with `free: true`, or a locked roadmap where free subtopics carry `free: true` and a real status. `GET /api/courses/{id}` returns `free: {topics, subtopics, quiz}`. The course quiz preview returns real status for free quiz topics plus `free_sets`. | 8 |
+| Quiz tools | New tables `question_flags` (per-user stars) and `question_reports` (like `card_reports`). `POST /api/questions/{id}/flag`; `GET /api/courses/{id}/quiz/starred` (previewers: free quiz topics only); `GET/POST/DELETE /api/questions/{id}/report(s)`, `POST /api/questions/{id}/reports/resolve`, `POST /api/question-reports/{id}/resolve` (quiz editors). Runs, practice, endless, starred and Do together items carry `flagged`; runs, practice and endless carry `can_edit`. | 6, 7, 8 |
+| To fix | `/api/reports` adds `questions` (grouped by question, in courses where you have the quiz right); `to_fix` counts cards and questions. Reports send a `question_report` notification. The page is now called "To fix". | 7, 9 |
+| Quiz map | `GET /api/courses/{id}/quiz` adds `peers` per topic (`quiz_peers()` in `social.py`: the furthest topic each member started a run on; same privacy rules as `path_peers`) and `starred` (how many). Bubbles get a best-score ring. | 8, 9 |
+| Quiz screen | `components/QuizTools.jsx`: report (`R`), skip to the end (`S`), star (`F`), edit (`E`, editors). Missed questions are listed on the result screen with "practise the ones I missed" (`?wrong=1`). Route `/quiz/starred/:courseId`. | 9 |
+| Do together | `pick_fresh()` picks items the chat hasn't done (any earlier session of the same kind), then the ones used longest ago. The play screen polls every 6 s and moves the others' faces along the progress bar; highlighter, star and report work there too (cards use the card star and report). | 7, 9 |
+| Streak colours | `components/Fire.jsx`: `TIERS` (1, 3, 10, 25, 50, 100, 200, 300, 500), `Flame days=`, `StreakBadge`, `FireMoment` (the semi-full-screen moment) and `ChatFireMoment` (once per chat, streak length and day, remembered in `localStorage`). `StreakCelebration` shows `FireMoment` on day 1 and on each new colour. `/api/messages` and `/api/groups` return `streak` and `streak_today`, shown beside names in the Messages list. | 9 |
+| Layout | On phones, a session header with tools puts the tools on the first row and the progress bar on a full-width second row. | 9 |
 
 ## 14. Troubleshooting
 

@@ -195,6 +195,23 @@ def member_gone(con, key: str, uid: int):
 
 
 # ------------------------------------------------------------------ start
+def pick_fresh(con, key: str, kind: str, ids: list[int], n: int) -> list[int]:
+    """n items for a new session, avoiding what this chat already did: items never used here first (random),
+    then, once those run out, the ones used longest ago. A chat that has done everything starts a new lap."""
+    last_used: dict[int, int] = {}
+    for r in con.execute("SELECT id, item_ids FROM together_sessions WHERE chat_key=? AND kind=? ORDER BY id", (key, kind)):
+        for i in json.loads(r["item_ids"] or "[]"):
+            last_used[i] = r["id"]
+    fresh = [i for i in ids if i not in last_used]
+    random.shuffle(fresh)
+    if len(fresh) >= n:
+        return fresh[:n]
+    used = [i for i in ids if i in last_used]
+    random.shuffle(used)  # ties (same session) in random order
+    used.sort(key=lambda i: last_used[i])
+    return fresh + used[:n - len(fresh)]
+
+
 class TogetherIn(BaseModel):
     user_id: int | None = None     # a direct chat with this person
     group_id: int | None = None    # or a group chat
@@ -260,7 +277,7 @@ def start(data: TogetherIn, user=Depends(get_current_user), con=Depends(get_db, 
     if not ids:
         raise HTTPException(400, "together_empty")
     n = max(1, min(MAX_ITEMS, int(data.n or 5), len(ids)))
-    picked = random.sample(ids, n)
+    picked = pick_fresh(con, key, data.kind, ids, n)
     sid = con.execute(
         "INSERT INTO together_sessions(chat_key, group_id, starter_id, kind, course_id, set_id, topic_id, system_id, title, icon, "
         "item_ids, participants, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -292,13 +309,15 @@ def get_session(sid: int, user=Depends(get_current_user), con=Depends(get_db, sc
         ids = json.loads(s["item_ids"])
         if s["kind"] == "quiz":
             from .quiz import _question_out
+            from .quiz import _with_flags
             rows = {r["id"]: r for r in con.execute(f"SELECT * FROM questions WHERE id IN ({','.join('?' * len(ids))})", ids)}
-            out["items"] = [_question_out(rows[i], False) for i in ids if i in rows]
+            out["items"] = _with_flags(con, user["id"], [_question_out(rows[i], False) for i in ids if i in rows])
         else:
             from .study import CARD_COLS
             rows = {r["id"]: dict(r) for r in con.execute(
-                f"SELECT {CARD_COLS} FROM cards c JOIN topics t ON t.id=c.topic_id JOIN systems s ON s.id=t.system_id "
-                f"WHERE c.id IN ({','.join('?' * len(ids))})", ids)}
+                f"SELECT {CARD_COLS}, COALESCE(p.flagged,0) AS flagged FROM cards c JOIN topics t ON t.id=c.topic_id "
+                f"JOIN systems s ON s.id=t.system_id LEFT JOIN card_progress p ON p.card_id=c.id AND p.user_id=? "
+                f"WHERE c.id IN ({','.join('?' * len(ids))})", (user["id"], *ids))}
             out["items"] = [rows[i] for i in ids if i in rows]
     return out
 

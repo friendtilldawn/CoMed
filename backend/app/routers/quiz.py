@@ -64,6 +64,22 @@ def _question_out(q, with_answer: bool) -> dict:
     return d
 
 
+def flagged_ids(con, user_id, question_ids) -> set:
+    """Which of these questions I starred."""
+    if not question_ids:
+        return set()
+    ids = list(question_ids)
+    return {r[0] for r in con.execute(
+        f"SELECT question_id FROM question_flags WHERE user_id=? AND question_id IN ({','.join('?' * len(ids))})", (user_id, *ids))}
+
+
+def _with_flags(con, user_id, items: list[dict]) -> list[dict]:
+    mine = flagged_ids(con, user_id, [d["id"] for d in items])
+    for d in items:
+        d["flagged"] = d["id"] in mine
+    return items
+
+
 def _links(con, q, previewing=False):
     """Linked cards and notes under an answer. Someone previewing the course only sees links to free items."""
     from ..perms import row_is_free
@@ -209,10 +225,15 @@ def course_quiz(course_id: int, user=Depends(get_current_user), con=Depends(get_
         total = sum(x["total"] for x in sets)
         nxt = next((x["id"] for x in sets if x["free"] and x["status"] in ("new", "retry")), None)
         return {"can_edit": False, "preview": True, "sets": sets, "next_id": nxt, "endless": {"total": total, "unlocked": False},
+                "starred": len(_starred_rows(con, user, c, True)),
                 "subtopics": [], "free_sets": sum(1 for x in sets if x["free"] and x["total"])}
     sets, endless, editor = roadmap(con, user, c)
     nxt = next((s["id"] for s in sets if s["status"] in ("new", "retry")), None)
-    return {"can_edit": editor, "sets": sets, "next_id": nxt, "endless": endless,
+    from .social import quiz_peers
+    peers = quiz_peers(con, user, c["id"], [s["id"] for s in sets if s["total"]])
+    for s in sets:
+        s["peers"] = peers.get(s["id"], [])
+    return {"can_edit": editor, "sets": sets, "next_id": nxt, "endless": endless, "starred": len(_starred_rows(con, user, c, False)),
             "subtopics": rows_to_list(con.execute("SELECT id, name, icon FROM systems WHERE course_id=? ORDER BY position", (course_id,)))}
 
 
@@ -324,8 +345,8 @@ def practice(set_id: int, only_wrong: bool = False, user=Depends(get_current_use
         qs = [q for q in qs if last.get(q["id"]) == 0]
     qs = sorted(qs, key=lambda q: (0 if q["id"] not in last else 1 if last[q["id"]] == 0 else 2))
     return {"set": {"id": s["id"], "name": s["name"], "icon": s["icon"], "skdi": s["skdi"], "course_id": s["course_id"]},
-            "course": {"id": c["id"], "title": c["title"], "color": c["color"]},
-            "questions": [_question_out(q, False) for q in qs]}
+            "course": {"id": c["id"], "title": c["title"], "color": c["color"]}, "can_edit": _editor_here(con, user, c),
+            "questions": _with_flags(con, user["id"], [_question_out(q, False) for q in qs])}
 
 
 class AnswerIn(BaseModel):
@@ -504,8 +525,8 @@ def start_run(set_id: int, user=Depends(get_current_user), con=Depends(get_db, s
     best = _best(con, user["id"], [set_id]).get(set_id)
     return {"run_id": rid, "best": best,
             "set": {"id": s["id"], "name": s["name"], "icon": s["icon"], "skdi": s["skdi"], "course_id": s["course_id"]},
-            "course": {"id": c["id"], "title": c["title"], "color": c["color"]},
-            "questions": [_question_out(q, False) for q in qs]}
+            "course": {"id": c["id"], "title": c["title"], "color": c["color"]}, "can_edit": _editor_here(con, user, c),
+            "questions": _with_flags(con, user["id"], [_question_out(q, False) for q in qs])}
 
 
 @router.post("/quiz-runs/{run_id}/finish")
@@ -559,4 +580,50 @@ def endless(course_id: int, n: int = 20, exclude: str = "", user=Depends(get_cur
         d = _question_out(q, False)
         d["set"] = {"id": q["set_id"], "name": q["set_name"], "icon": q["set_icon"]}
         out.append(d)
-    return {"course": {"id": c["id"], "title": c["title"], "color": c["color"]}, "total": len(rows), "questions": out}
+    return {"course": {"id": c["id"], "title": c["title"], "color": c["color"]}, "total": len(rows), "can_edit": can_edit(con, user, c, "quiz"),
+            "questions": _with_flags(con, user["id"], out)}
+
+
+def _editor_here(con, user, c) -> bool:
+    """May this person edit questions in the course (members with quiz rights; never someone previewing)."""
+    from ..perms import can_view
+    return can_view(con, user, c) and can_edit(con, user, c, "quiz")
+
+
+# ---------------------------------------------------------------- starred questions
+class FlagIn(BaseModel):
+    value: bool = True
+
+
+@router.post("/questions/{qid}/flag")
+def flag_question(qid: int, data: FlagIn, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
+    """Star a question to come back to it (Quiz tab → Starred)."""
+    q = _question(con, qid)
+    _open_set(con, user, _set(con, q["set_id"]))
+    if data.value:
+        con.execute("INSERT OR IGNORE INTO question_flags(user_id, question_id, created_at) VALUES (?,?,?)", (user["id"], qid, now()))
+    else:
+        con.execute("DELETE FROM question_flags WHERE user_id=? AND question_id=?", (user["id"], qid))
+    return {"flagged": data.value}
+
+
+def _starred_rows(con, user, c, previewing: bool):
+    rows = con.execute(
+        "SELECT q.*, s.name AS set_name, s.icon AS set_icon, s.free_preview FROM question_flags f JOIN questions q ON q.id=f.question_id "
+        "JOIN quiz_sets s ON s.id=q.set_id WHERE f.user_id=? AND s.course_id=? ORDER BY f.created_at DESC", (user["id"], c["id"])).fetchall()
+    return [r for r in rows if r["free_preview"]] if previewing else rows
+
+
+@router.get("/courses/{course_id}/quiz/starred")
+def starred(course_id: int, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
+    """Practise the questions I starred in this course (no stars). Someone previewing only gets free quiz topics."""
+    from ..perms import view_or_preview
+    c, previewing = view_or_preview(con, user, course_id)
+    out = []
+    for q in _starred_rows(con, user, c, previewing):
+        d = _question_out(q, False)
+        d["set"] = {"id": q["set_id"], "name": q["set_name"], "icon": q["set_icon"]}
+        d["flagged"] = True
+        out.append(d)
+    return {"course": {"id": c["id"], "title": c["title"], "color": c["color"]}, "can_edit": _editor_here(con, user, c) and not previewing,
+            "questions": out}

@@ -450,6 +450,7 @@ def _msg(con, m, me_id, courses_cache: dict) -> dict:
 
 @router.get("/messages")
 def conversations(user=Depends(get_current_user), con=Depends(get_db, scope="function")):
+    from .together import chat_streak, user_chat_key
     me = user["id"]
     i_blocked, _ = _block_sets(con, me)
     rows = con.execute(
@@ -472,7 +473,9 @@ def conversations(user=Depends(get_current_user), con=Depends(get_db, scope="fun
         if hidden:
             p["presence"] = {"status": "offline", "course": None, "last_seen": None}
         last = con.execute("SELECT * FROM messages WHERE id=?", (r["last_id"],)).fetchone()
-        out.append({"user": p, "last": _msg(con, last, me, cache), "unread": unread.get(u["id"], 0)})
+        st = chat_streak(con, user_chat_key(me, u["id"]), user)
+        out.append({"user": p, "last": _msg(con, last, me, cache), "unread": unread.get(u["id"], 0),
+                    "streak": st["current"], "streak_today": st["today"]})
     return out
 
 
@@ -639,4 +642,46 @@ def path_peers(con, viewer, course_id: int, topic_ids: list[int]) -> dict:
         })
     for tid in out:  # friends first, then whoever got there most recently
         out[tid].sort(key=lambda p: (not p["friend"], -(p["since"] or 0)))
+    return out
+
+
+def quiz_peers(con, viewer, course_id: int, set_ids: list[int]) -> dict:
+    """Where other members are on the quiz map: each person sits on the furthest quiz topic they've started a
+    run on. Same privacy rules as the learning path (share_progress, leaderboards on, no blocked people)."""
+    from .auth_routes import site_settings
+    if not set_ids or not site_settings(con)["leaderboards"]:
+        return {}
+    order = {sid: i for i, sid in enumerate(set_ids)}
+    marks = ",".join("?" * len(set_ids))
+    rows = con.execute(
+        f"SELECT r.user_id, r.set_id, MAX(r.started_at) AS at FROM quiz_runs r "
+        f"JOIN course_members m ON m.user_id=r.user_id AND m.course_id=? AND m.share_progress=1 "
+        f"WHERE r.set_id IN ({marks}) AND r.user_id!=? GROUP BY r.user_id, r.set_id", (course_id, *set_ids, viewer["id"])).fetchall()
+    if not rows:
+        return {}
+    i_blocked, blocked_me = _block_sets(con, viewer["id"])
+    furthest: dict[int, tuple] = {}
+    for r in rows:
+        if r["user_id"] in i_blocked or r["user_id"] in blocked_me:
+            continue
+        cur = furthest.get(r["user_id"])
+        if cur is None or order[r["set_id"]] > order[cur[0]]:
+            furthest[r["user_id"]] = (r["set_id"], r["at"])
+    if not furthest:
+        return {}
+    rels = _relations(con, viewer["id"])
+    users = {u["id"]: u for u in con.execute(
+        f"SELECT * FROM users WHERE id IN ({','.join('?' * len(furthest))})", tuple(furthest))}
+    out: dict[int, list] = {}
+    for uid, (sid, at) in furthest.items():
+        u = users.get(uid)
+        if not u:
+            continue
+        rel = rels.get(uid, "none")
+        out.setdefault(sid, []).append({
+            "id": uid, "display_name": u["display_name"] or u["username"], "avatar": u["avatar"], "stage": u["stage"],
+            "friend": rel == "friend", "since": at, "status": presence(con, viewer, u, rel)["status"],
+        })
+    for sid in out:
+        out[sid].sort(key=lambda p: (not p["friend"], -(p["since"] or 0)))
     return out

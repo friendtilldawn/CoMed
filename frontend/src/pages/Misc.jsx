@@ -14,9 +14,25 @@ export function Library() {
   const { t } = useT()
   const [sp, setSp] = useSearchParams()
   const tab = sp.get('tab') || 'guidelines'
+  const course = sp.get('course') || ''
   const [kind, setKind] = useState('')
   const res = useLoad(() => api.get('/api/resources'), [])
   const vids = useLoad(() => api.get('/api/videos'), [])
+  // Courses that have something in the Library, for the course filter.
+  const courses = useMemo(() => {
+    const m = new Map()
+    ;[...(res.data || []), ...(vids.data || [])].forEach((x) => x.course_id && !m.has(x.course_id) && m.set(x.course_id, { id: x.course_id, title: x.course_title, icon: x.course_icon }))
+    return [...m.values()]
+  }, [res.data, vids.data])
+  const inCourse = (x) => !course || String(x.course_id) === course
+  const resList = (res.data || []).filter(inCourse)
+  const vidList = (vids.data || []).filter(inCourse)
+  const setParam = (k, v) => {
+    const next = new URLSearchParams(sp)
+    if (v) next.set(k, v)
+    else next.delete(k)
+    setSp(next, { replace: true })
+  }
 
   const grouped = (items) => {
     const m = new Map()
@@ -32,13 +48,22 @@ export function Library() {
     <div className="page">
       <header className="page-head"><h1>{t('nav_library')}</h1></header>
       <p className="muted page-sub">{t('library_sub')}</p>
+      {courses.length > 1 && (
+        <label className="lib-course">
+          <Icon name="layers" size={16} />
+          <select value={course} onChange={(e) => setParam('course', e.target.value)} aria-label={t('lib_course_filter')}>
+            <option value="">{t('sales_all_courses')}</option>
+            {courses.map((c) => <option key={c.id} value={c.id}>{c.icon} {c.title}</option>)}
+          </select>
+        </label>
+      )}
       <Tabs
         tabs={[
-          { id: 'guidelines', label: t('tab_guidelines'), icon: 'file', count: res.data?.length },
-          { id: 'videos', label: t('tab_videos'), icon: 'play', count: vids.data?.length },
+          { id: 'guidelines', label: t('tab_guidelines'), icon: 'file', count: res.data ? resList.length : undefined },
+          { id: 'videos', label: t('tab_videos'), icon: 'play', count: vids.data ? vidList.length : undefined },
         ]}
         value={tab}
-        onChange={(v) => setSp({ tab: v }, { replace: true })}
+        onChange={(v) => setParam('tab', v)}
       />
       <div className="tab-panel">
         {tab === 'guidelines' &&
@@ -51,10 +76,10 @@ export function Library() {
                   </button>
                 ))}
               </div>
-              {(res.data || []).length === 0 ? (
+              {resList.length === 0 ? (
                 <Empty icon="file" title={t('no_resources')}>{t('library_empty_hint')}</Empty>
               ) : (
-                grouped((res.data || []).filter((r) => !kind || r.kind === kind)).map((g) => (
+                grouped(resList.filter((r) => !kind || r.kind === kind)).map((g) => (
                   <section key={g.id} className="lib-group">
                     <h2 className="section-title"><Link to={`/systems/${g.id}?tab=guidelines`}>{g.icon} {g.name}</Link></h2>
                     <ResourceList items={g.items} showContext />
@@ -64,10 +89,10 @@ export function Library() {
             </>
           ))}
         {tab === 'videos' &&
-          (vids.loading && !vids.data ? <Spinner /> : (vids.data || []).length === 0 ? (
+          (vids.loading && !vids.data ? <Spinner /> : vidList.length === 0 ? (
             <Empty icon="play" title={t('no_videos')}>{t('library_empty_hint')}</Empty>
           ) : (
-            grouped(vids.data).map((g) => (
+            grouped(vidList).map((g) => (
               <section key={g.id} className="lib-group">
                 <h2 className="section-title"><Link to={`/systems/${g.id}?tab=videos`}>{g.icon} {g.name}</Link></h2>
                 <VideoList items={g.items} showContext />

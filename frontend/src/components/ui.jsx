@@ -9,7 +9,7 @@ export function Spinner({ label }) {
   return (
     <div className="spinner-wrap" role="status">
       <svg className="spinner-trace" viewBox="0 0 120 30" aria-hidden="true">
-        <path d="M0 15h30l6-8 6 16 8-22 6 22 5-8h59" />
+        <path d="M0 17h22c2.5 0 3.5-4 6-4s3.5 4 6 4h6l2 3 5-17 5 21 2.5-7h6c3 0 4.5-6 8-6s5 6 8 6h41" />
       </svg>
       {label && <span>{label}</span>}
     </div>
@@ -174,7 +174,9 @@ export function Tabs({ tabs, value, onChange }) {
   )
 }
 
-export function ConfirmButton({ onConfirm, children, className = 'btn btn-ghost btn-danger', confirmText }) {
+/** Two taps to delete. An icon button keeps its size and shows the question in a small bubble beside it,
+ *  so the text never spills out of a round button; a text button swaps its label. */
+export function ConfirmButton({ onConfirm, children, className = 'btn btn-ghost btn-danger', confirmText, disabled }) {
   const { t } = useT()
   const [armed, setArmed] = useState(false)
   useEffect(() => {
@@ -182,13 +184,18 @@ export function ConfirmButton({ onConfirm, children, className = 'btn btn-ghost 
     const id = setTimeout(() => setArmed(false), 3000)
     return () => clearTimeout(id)
   }, [armed])
+  const iconOnly = /\bicon-btn\b/.test(className)
+  const text = confirmText || t('confirm_delete')
   return (
     <button
       type="button"
-      className={`${className} ${armed ? 'armed' : ''}`}
-      onClick={() => (armed ? (setArmed(false), onConfirm()) : setArmed(true))}
+      disabled={disabled}
+      className={`${className} confirm-btn ${armed ? 'armed' : ''}`}
+      aria-label={armed ? text : undefined}
+      onClick={(e) => { e.stopPropagation(); armed ? (setArmed(false), onConfirm()) : setArmed(true) }}
     >
-      {armed ? confirmText || t('confirm_delete') : children}
+      {iconOnly ? <>{armed ? <Icon name="check" size={18} /> : children}{armed && <span className="confirm-tip" role="status">{text}</span>}</>
+        : armed ? <span className="confirm-text">{text}</span> : children}
     </button>
   )
 }

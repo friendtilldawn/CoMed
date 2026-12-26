@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import { api } from '../api'
 import Icon from '../components/Icon'
+import { InstallButton } from '../components/InstallApp'
 import { FocusPicker } from '../components/Focus'
 import { ConfirmButton, Field, Modal } from '../components/ui'
 import { ACCENTS } from '../theme'
@@ -63,6 +64,28 @@ export default function Settings() {
         <button className="btn btn-ghost" onClick={logout}><Icon name="logout" size={18} /> {t('sign_out')}</button>
       </header>
 
+      <section className="panel quick-set" aria-label={t('appearance')}>
+        <div className="field">
+          <span className="field-label">{t('theme_mode')}</span>
+          <div className="segmented">
+            {['light', 'dark', 'auto'].map((th) => (
+              <button key={th} className={(s.theme || 'auto') === th ? 'on' : ''} onClick={() => { localStorage.setItem('ms_theme', th); setSetting('theme', th) }}>
+                <Icon name={th === 'dark' ? 'moon' : th === 'light' ? 'sun' : 'globe'} size={16} /> {t('theme_' + th)}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="field">
+          <span className="field-label">{t('language')}</span>
+          <div className="segmented">
+            <button className={lang === 'id' ? 'on' : ''} onClick={() => setLang('id')}>Bahasa Indonesia</button>
+            <button className={lang === 'en' ? 'on' : ''} onClick={() => setLang('en')}>English</button>
+          </div>
+          <span className="field-hint">{t('language_hint')}</span>
+        </div>
+        <InstallButton className="btn btn-ghost install-settings" />
+      </section>
+
       <nav className="settings-links mobile-only">
         <Link to="/stats" className="settings-link"><Icon name="chart" /> {t('nav_stats')}</Link>
         <Link to="/import" className="settings-link"><Icon name="upload" /> {t('nav_import')}</Link>
@@ -83,14 +106,6 @@ export default function Settings() {
             onBlur={(e) => e.target.value.trim().toLowerCase() !== user.email && e.target.value.trim() &&
               updateMe({ email: e.target.value }).then(() => toast(t('saved'))).catch((err) => { e.target.value = user.email; toast(errorText(err), 'error') })} />
         </Field>
-        <div className="field">
-          <span className="field-label">{t('language')}</span>
-          <div className="segmented">
-            <button className={lang === 'id' ? 'on' : ''} onClick={() => setLang('id')}>Bahasa Indonesia</button>
-            <button className={lang === 'en' ? 'on' : ''} onClick={() => setLang('en')}>English</button>
-          </div>
-          <span className="field-hint">{t('language_hint')}</span>
-        </div>
         <PasswordForm />
       </Section>
 
@@ -225,16 +240,6 @@ function Appearance({ settings: s, setSetting }) {
   const custom = s.custom_theme_id && (themes.data || []).find((x) => x.id === s.custom_theme_id)
   return (
     <div className="stack">
-      <div className="field">
-        <span className="field-label">{t('theme_mode')}</span>
-        <div className="segmented">
-          {['auto', 'light', 'dark'].map((th) => (
-            <button key={th} className={s.theme === th ? 'on' : ''} onClick={() => setSetting('theme', th)}>
-              <Icon name={th === 'dark' ? 'moon' : th === 'light' ? 'sun' : 'globe'} size={16} /> {t('theme_' + th)}
-            </button>
-          ))}
-        </div>
-      </div>
       <div className="field">
         <span className="field-label">{t('accent_color')}</span>
         <div className="swatches" role="radiogroup" aria-label={t('accent_color')}>

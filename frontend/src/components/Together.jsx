@@ -1,5 +1,5 @@
 // "Do together": the card in a chat, the picker that starts one, and the screen where everyone plays the same items.
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { api } from '../api'
 import { useLoad, useT, useToast } from '../context'
@@ -7,7 +7,11 @@ import { cardHtml, renderMarkdown, sanitize } from '../render'
 import Icon from './Icon'
 import { Avatar } from './Social'
 import { ConfirmButton, Empty, ErrorBox, Modal, Spinner } from './ui'
+import { HighlighterButton, HlHtml, prefetchHighlights, useHighlighter } from './Highlights'
+import { feedbackEmoji, QuestionTools, useQuestionStar } from './QuizTools'
+import { ReportDialog } from './Reports'
 import { captureStreak, StreakCelebration } from './Celebrate'
+import { ChatFireMoment, Flame, StreakBadge } from './Fire'
 
 const PRESETS = [3, 5, 10]
 const html = (text, format) => (format === 'html' ? sanitize(text || '') : renderMarkdown(text || '').html)
@@ -17,9 +21,7 @@ export function ChatStreak({ streak }) {
   const { t } = useT()
   if (!streak?.current) return null
   return (
-    <span className={`chat-streak ${streak.today ? 'lit' : ''}`} title={t(streak.today ? 'chat_streak_today' : 'chat_streak_keep', { n: streak.current })}>
-      <Icon name="fire" size={14} /> {streak.current}
-    </span>
+    <StreakBadge n={streak.current} today={streak.today} className="chat-streak" title={t(streak.today ? 'chat_streak_today' : 'chat_streak_keep', { n: streak.current })} />
   )
 }
 
@@ -59,7 +61,7 @@ export function TogetherCard({ s, onChanged }) {
       <div className="tg-head">
         <span className="tg-icon">{s.icon || (s.kind === 'quiz' ? '⚡' : '🗂️')}</span>
         <span className="tg-head-main">
-          <span className="small tg-label"><Icon name="users" size={13} /> {t('tg_title')}</span>
+          <span className="small tg-label"><Flame size={14} /> {t('tg_title')}</span>
           <b>{s.title}</b>
           <span className="small muted">{t(s.kind === 'quiz' ? 'tg_n_questions' : 'tg_n_cards', { n: s.n })} · {t('tg_by', { name: s.starter?.display_name || '—' })}</span>
         </span>
@@ -125,7 +127,7 @@ export function TogetherPicker({ open, chat, onClose, onStarted }) {
   }
   return (
     <Modal open={open} onClose={onClose} title={t('tg_new')}
-      footer={<button className="btn btn-primary" disabled={!pick || busy} onClick={start}><Icon name="users" size={16} /> {t('tg_send', { n: count })}</button>}>
+      footer={<button className="btn btn-primary" disabled={!pick || busy} onClick={start}><Flame size={17} /> {t('tg_send', { n: count })}</button>}>
       <div className="form tg-picker">
         <p className="small muted">{t('tg_new_hint')}</p>
         <div className="segmented" role="radiogroup" aria-label={t('tg_what')}>
@@ -213,12 +215,31 @@ function People({ s }) {
   )
 }
 
+/** Where everyone else is: little faces riding along the progress bar. */
+function TrackFaces({ people, n, meId }) {
+  const { t } = useT()
+  const others = people.filter((p) => p.id !== meId && p.in_chat)
+  if (!others.length) return null
+  return (
+    <div className="tg-track-faces" aria-label={others.map((p) => `${p.display_name}: ${p.finished ? t('tg_finished_score', { n: p.correct, total: p.total }) : t('tg_progress', { n: p.answered })}`).join(', ')}>
+      {others.map((p, k) => (
+        <span key={p.id} className={`tg-rider ${p.finished ? 'done' : ''}`} style={{ left: `${Math.min(1, p.answered / Math.max(1, n)) * 100}%`, zIndex: 10 + k }}
+          title={`${p.display_name}: ${p.finished ? t('tg_finished_score', { n: p.correct, total: p.total }) : t('tg_progress', { n: p.answered })}`}>
+          <Avatar user={p} size={22} />
+          {p.finished && <span className="tg-tick"><Icon name="check" size={9} stroke={3} /></span>}
+        </span>
+      ))}
+    </div>
+  )
+}
+
 /** /together/:id — play the session, then see how everyone did. */
 export default function TogetherPlay() {
   const { id } = useParams()
   const { t, errorText } = useT()
   const toast = useToast()
   const nav = useNavigate()
+  const hl = useHighlighter()
   const [data, setData] = useState(null)
   const [error, setError] = useState(null)
   const [i, setI] = useState(0)
@@ -226,6 +247,8 @@ export default function TogetherPlay() {
   const [revealed, setRevealed] = useState(false)
   const [result, setResult] = useState(null)
   const [busy, setBusy] = useState(false)
+  const [reportCard, setReportCard] = useState(false)
+  const reportRef = useRef(null)
   const load = useCallback(async () => {
     try {
       const d = await api.get(`/api/together/${id}`)
@@ -236,16 +259,34 @@ export default function TogetherPlay() {
     }
   }, [id])
   useEffect(() => { load() }, [load])
-  const playing = data && data.can_play && i >= 0 && i < data.items.length
-  // While waiting for the others, check every few seconds.
   useEffect(() => {
-    if (!data || playing || data.status !== 'active') return
-    const h = setInterval(async () => { try { setData(await api.get(`/api/together/${id}`)) } catch { /* next time */ } }, 5000)
+    if (!data?.items?.length) return
+    prefetchHighlights(data.kind === 'quiz' ? 'question' : 'card', data.items.map((x) => x.id))
+  }, [data?.items, data?.kind]) // eslint-disable-line react-hooks/exhaustive-deps
+  const playing = data && data.can_play && i >= 0 && i < data.items.length
+  // Keep everyone's progress fresh: while playing (the faces on the bar) and while waiting for the others.
+  useEffect(() => {
+    if (!data || data.status !== 'active') return
+    const h = setInterval(async () => {
+      try {
+        const fresh = await api.get(`/api/together/${id}`)
+        setData((d) => (playing ? { ...d, people: fresh.people, status: fresh.status, finished_count: fresh.finished_count, need_count: fresh.need_count } : fresh))
+      } catch { /* next time */ }
+    }, playing ? 6000 : 5000)
     return () => clearInterval(h)
-  }, [data, playing, id])
+  }, [data?.status, playing, id]) // eslint-disable-line react-hooks/exhaustive-deps
   const item = playing ? data.items[i] : null
-  const cardFront = useMemo(() => (item && data.kind === 'cards' ? cardHtml(item, 'front') : ''), [item, data])
-  const cardBack = useMemo(() => (item && data.kind === 'cards' ? cardHtml(item, 'back') : ''), [item, data])
+  const cardFront = useMemo(() => (item && data.kind === 'cards' ? cardHtml(item, 'front') : ''), [item, data?.kind]) // eslint-disable-line react-hooks/exhaustive-deps
+  const cardBack = useMemo(() => (item && data.kind === 'cards' ? cardHtml(item, 'back') : ''), [item, data?.kind]) // eslint-disable-line react-hooks/exhaustive-deps
+  const setItem = useCallback((nx) => setData((d) => ({ ...d, items: d.items.map((x) => (x.id === nx.id ? nx : x)) })), [])
+  const starQuestion = useQuestionStar(data?.kind === 'quiz' ? item : null, setItem)
+  const star = async () => {
+    if (!item) return
+    if (data.kind === 'quiz') return starQuestion()
+    const v = !item.flagged
+    setItem({ ...item, flagged: v ? 1 : 0 })
+    try { await api.post(`/api/cards/${item.id}/flag`, { value: v }) } catch (e) { setItem({ ...item }); toast(errorText(e), 'error') }
+  }
 
   const send = async (body) => {
     setBusy(true)
@@ -273,6 +314,32 @@ export default function TogetherPlay() {
     if (r) next()
   }
 
+  useEffect(() => {
+    const onKey = (e) => {
+      if (!playing || e.target.closest('[role="dialog"]')) return
+      if (e.key === 'Escape') { nav(data.chat_url); return }
+      const typing = e.target.closest('input, textarea')
+      const low = e.key.toLowerCase()
+      if (!typing && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (low === 'f') { star(); return }
+        if (low === 'r') { data.kind === 'quiz' ? reportRef.current?.() : setReportCard(true); return }
+      }
+      if (data.kind === 'quiz') {
+        if (e.key === 'Enter') { e.preventDefault(); if (result) next(); else if (choice.trim() && !busy) send({ given: choice }); return }
+        if (typing || result || item.type !== 'mcq') return
+        const k = e.key.toUpperCase()
+        const idx = 'ABCDE'.indexOf(k) >= 0 ? 'ABCDE'.indexOf(k) : ['1', '2', '3', '4', '5'].indexOf(e.key)
+        if (idx >= 0 && idx < item.options.length) setChoice('ABCDE'[idx])
+      } else if (!typing) {
+        if (!revealed && (e.key === ' ' || e.key === 'Enter')) { e.preventDefault(); setRevealed(true) }
+        else if (revealed && !busy && e.key === '1') grade(false)
+        else if (revealed && !busy && e.key === '2') grade(true)
+      }
+    }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  })
+
   if (error) return <div className="study study-center"><ErrorBox error={error} onRetry={load} /></div>
   if (!data) return <div className="study"><Spinner /></div>
   const back = () => nav(data.chat_url)
@@ -284,12 +351,13 @@ export default function TogetherPlay() {
     return (
       <div className="study study-center">
         <StreakCelebration />
+        <ChatFireMoment scope={data.chat_url} streak={data.status === 'done' ? data.streak : null} />
         <div className="done-card tg-done">
-          <span className="done-icon">{data.status === 'done' ? '🔥' : data.status === 'cancelled' ? <Icon name="x" size={30} /> : <Icon name="users" size={30} />}</span>
+          <span className="done-icon">{data.status === 'done' ? <Flame size={40} days={data.streak?.current || 1} /> : data.status === 'cancelled' ? <Icon name="x" size={30} /> : <Flame size={36} lit={false} />}</span>
           <p className="small muted">{data.icon} {data.title}</p>
           <h1>{data.status === 'done' ? t('tg_all_done') : data.status === 'cancelled' ? t('tg_cancelled') : me?.finished ? t('tg_you_done') : t('tg_title')}</h1>
           {me?.finished && <p className="big-score">{me.correct}/{me.total}</p>}
-          {data.status === 'done' && data.streak?.current > 0 && <p className="tg-streak-line"><Icon name="fire" size={18} /> {t('tg_streak_days', { n: data.streak.current })}</p>}
+          {data.status === 'done' && data.streak?.current > 0 && <p className="tg-streak-line"><StreakBadge n={data.streak.current} today={data.streak.today} /> {t('tg_streak_days', { n: data.streak.current })}</p>}
           {data.status === 'active' && waiting.length > 0 && <p className="muted">{t('tg_waiting_for', { names: waiting.map((p) => p.display_name).join(', ') })}</p>}
           {!data.participant && <p className="muted">{t('tg_not_in')}</p>}
           <People s={data} />
@@ -301,25 +369,39 @@ export default function TogetherPlay() {
     )
   }
 
+  const head = <p className="small muted quiz-q-head"><Flame size={14} /> {t('tg_title')} · {data.icon} {data.title}</p>
   return (
     <div className="study quiz-practice tg-play">
       <header className="study-top">
         <button className="icon-btn" onClick={back} aria-label={t('close')}><Icon name="x" /></button>
-        <div className="study-progress"><div style={{ width: `${(done / data.n) * 100}%` }} /></div>
+        <div className="tg-track">
+          <div className="study-progress"><div style={{ width: `${(done / data.n) * 100}%` }} /></div>
+          <TrackFaces people={data.people} n={data.n} meId={data.me?.id} />
+        </div>
         <span className="study-count">{Math.min(done + (result ? 0 : 1), data.n)}/{data.n}</span>
+        <HighlighterButton />
+        {data.kind === 'quiz' ? (
+          <QuestionTools q={item} onStar={star} reportRef={reportRef} />
+        ) : (
+          <>
+            <button className="icon-btn" onClick={() => setReportCard(true)} aria-label={t('flag_card')} title={`${t('flag_card')} (R)`}><Icon name="flag" /></button>
+            <button className={`icon-btn star ${item.flagged ? 'on' : ''}`} onClick={star} aria-pressed={!!item.flagged} aria-label={t('flag')} title={`${t('flag')} (F)`}><Icon name="star" /></button>
+            <ReportDialog card={item} open={reportCard} onClose={() => setReportCard(false)} />
+          </>
+        )}
       </header>
-      <p className="small muted quiz-q-head"><Icon name="users" size={13} /> {t('tg_title')} · {data.icon} {data.title}</p>
       {data.kind === 'quiz' ? (
         <div className="quiz-q">
-          <div className="panel quiz-stem prose card-content" dangerouslySetInnerHTML={{ __html: html(item.stem, item.format) }} />
+          {head}
+          <HlHtml kind="question" itemId={item.id} scope="stem" html={html(item.stem, item.format)} className="panel quiz-stem prose card-content" />
           {item.type === 'mcq' ? (
             <div className="quiz-options" role="radiogroup">
               {item.options.map((o) => {
                 const state = !result ? (choice === o.key ? 'picked' : '') : o.key === result.answer ? 'right' : choice === o.key ? 'wrong' : 'faded'
                 return (
-                  <button key={o.key} role="radio" aria-checked={choice === o.key} disabled={!!result} className={`quiz-option ${state}`} onClick={() => setChoice(o.key)}>
+                  <button key={o.key} role="radio" aria-checked={choice === o.key} disabled={!!result} className={`quiz-option ${state}`} onClick={() => !hl.mode && setChoice(o.key)}>
                     <span className="quiz-key">{o.key}</span>
-                    <span className="quiz-option-text" dangerouslySetInnerHTML={{ __html: html(o.text, item.format) }} />
+                    <HlHtml as="span" kind="question" itemId={item.id} scope={`opt-${o.key}`} html={html(o.text, item.format)} className="quiz-option-text" />
                     {result && o.key === result.answer && <Icon name="check" size={18} />}
                   </button>
                 )
@@ -327,12 +409,13 @@ export default function TogetherPlay() {
             </div>
           ) : (
             <div className="quiz-blank">
-              <input value={choice} onChange={(e) => setChoice(e.target.value)} disabled={!!result} placeholder={t('blank_ph')} autoComplete="off"
-                className={result ? (result.correct ? 'right' : 'wrong') : ''} onKeyDown={(e) => e.key === 'Enter' && !result && choice.trim() && send({ given: choice })} />
+              <input value={choice} onChange={(e) => setChoice(e.target.value)} disabled={!!result} placeholder={t('blank_ph')} autoComplete="off" autoFocus
+                className={result ? (result.correct ? 'right' : 'wrong') : ''} />
             </div>
           )}
           {result && (
             <div className={`quiz-feedback ${result.correct ? 'ok' : 'no'}`} role="status">
+              <span className="fb-emoji" aria-hidden="true">{feedbackEmoji(result.correct, item.id + done)}</span>
               <b>{result.correct ? t('correct_excl') : t('not_quite')}</b>
               {!result.correct && item.type === 'mcq' && <span> {t('answer_is', { a: result.answer })}</span>}
               {item.type === 'blank' && <span> {t('accepted_answers')}: {(result.answers || []).join(' · ')}</span>}
@@ -341,27 +424,30 @@ export default function TogetherPlay() {
           {result?.explanation && (
             <section className="panel quiz-explain">
               <h3>{t('explanation')}</h3>
-              <div className="prose" dangerouslySetInnerHTML={{ __html: html(result.explanation, result.format) }} />
+              <HlHtml kind="question" itemId={item.id} scope="explain" html={html(result.explanation, result.format)} className="prose" />
             </section>
           )}
         </div>
       ) : (
-        <article className={`flashcard side-${revealed ? 'back' : 'front'} tg-flash`}>
-          <div className="flashcard-meta"><span className="muted small flashcard-topic">{item.system_icon} {item.topic_name}</span></div>
-          <div className="prose card-content" dangerouslySetInnerHTML={{ __html: revealed ? cardBack : cardFront }} />
-        </article>
+        <div className="quiz-q">
+          {head}
+          <article className={`flashcard side-${revealed ? 'back' : 'front'} tg-flash`} key={`${item.id}-${revealed}`}>
+            <div className="flashcard-meta"><span className="muted small flashcard-topic">{item.system_icon} {item.topic_name}</span></div>
+            <HlHtml kind="card" itemId={item.id} scope="card" html={revealed ? cardBack : cardFront} className="prose card-content" />
+          </article>
+        </div>
       )}
       <div className="reveal-bar quiz-bar">
         {data.kind === 'quiz' ? (
           !result
-            ? <button className="btn btn-primary btn-lg grow" disabled={!choice.trim() || busy} onClick={() => send({ given: choice })}>{t('check_answer')}</button>
-            : <button className="btn btn-primary btn-lg grow" onClick={next}>{done < data.n ? t('next_question') : t('see_results')}</button>
+            ? <button className="btn btn-primary btn-lg grow" disabled={!choice.trim() || busy} onClick={() => send({ given: choice })}>{t('check_answer')} <kbd className="desk-kbd">Enter</kbd></button>
+            : <button className="btn btn-primary btn-lg grow" onClick={next}>{done < data.n ? t('next_question') : t('see_results')} <kbd className="desk-kbd">Enter</kbd></button>
         ) : !revealed ? (
-          <button className="btn btn-primary btn-lg grow" onClick={() => setRevealed(true)}>{t('show_answer')}</button>
+          <button className="btn btn-primary btn-lg grow" onClick={() => setRevealed(true)}>{t('show_answer')} <kbd className="desk-kbd">Space</kbd></button>
         ) : (
           <>
-            <button className="btn btn-lg grow tg-no" disabled={busy} onClick={() => grade(false)}>❌ {t('tg_didnt_know')}</button>
-            <button className="btn btn-primary btn-lg grow" disabled={busy} onClick={() => grade(true)}>✅ {t('tg_knew')}</button>
+            <button className="btn btn-lg grow tg-no" disabled={busy} onClick={() => grade(false)}>❌ {t('tg_didnt_know')} <kbd className="desk-kbd">1</kbd></button>
+            <button className="btn btn-primary btn-lg grow" disabled={busy} onClick={() => grade(true)}>✅ {t('tg_knew')} <kbd className="desk-kbd">2</kbd></button>
           </>
         )}
       </div>

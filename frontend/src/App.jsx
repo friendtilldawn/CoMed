@@ -59,8 +59,9 @@ function Gate() {
       <Route path="/topics/:id/cards/new" element={<S><CardStudio /></S>} />
       <Route path="/cards/:cardId/edit" element={<S><CardStudio /></S>} />
       <Route path="/quiz/endless/:courseId" element={<S><HighlightProvider><QuizPractice /></HighlightProvider></S>} />
+      <Route path="/quiz/starred/:starCourseId" element={<S><HighlightProvider><QuizPractice /></HighlightProvider></S>} />
       <Route path="/quiz/:setId" element={<S><HighlightProvider><QuizPractice /></HighlightProvider></S>} />
-      <Route path="/together/:id" element={<S><TogetherPlay /></S>} />
+      <Route path="/together/:id" element={<S><HighlightProvider><TogetherPlay /></HighlightProvider></S>} />
       <Route path="/quiz/:setId/questions/new" element={<S><QuestionStudio /></S>} />
       <Route path="/questions/:qid/edit" element={<S><QuestionStudio /></S>} />
       <Route element={<Layout />}>

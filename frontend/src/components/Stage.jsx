@@ -19,11 +19,23 @@ export function StageTag({ stage, className = '' }) {
 }
 
 /** Pick your role tag; `none` adds a "don't show" choice (value ''). */
-export function StagePicker({ value, onChange, none = true, label }) {
+export function StagePicker({ value, onChange, none = true, label, dropdown }) {
   const { t } = useT()
   const { tags, name } = useStageTags()
   if (!tags.length) return null
   const opts = [...tags.map((x) => ({ key: x.key, label: name(x) })), ...(none ? [{ key: '', label: t('stage_none') }] : [])]
+  if (dropdown) {
+    return (
+      <label className="field">
+        <span className="field-label">{label || t('stage_label')}</span>
+        <select value={value || ''} onChange={(e) => onChange(e.target.value)}>
+          {!value && !none && <option value="" disabled>{t('choose')}</option>}
+          {opts.map((o) => <option key={o.key || 'none'} value={o.key}>{o.label}</option>)}
+        </select>
+        <span className="field-hint">{t('stage_hint')}</span>
+      </label>
+    )
+  }
   return (
     <div className="field">
       <span className="field-label">{label || t('stage_label')}</span>

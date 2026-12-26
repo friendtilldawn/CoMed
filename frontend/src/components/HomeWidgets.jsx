@@ -143,7 +143,7 @@ function StreakCard({ d, s }) {
   return (
     <Card id="streak" icon="fire" link="/stats">
       <div className="hw-row">
-        <span className="hw-flame"><Flame size={56} lit={d.streak > 0} /><b>{d.streak}</b></span>
+        <span className="hw-flame"><Flame size={56} lit={d.streak > 0} days={d.streak} /><b>{d.streak}</b></span>
         <div className="hw-split">
           <span><b>{d.streak === 1 ? t('one_day') : t('n_days', { n: d.streak })}</b> {t('in_a_row')}</span>
           <span className="small muted">{t('longest')}: {s.longest === 1 ? t('one_day') : t('n_days', { n: s.longest })}</span>

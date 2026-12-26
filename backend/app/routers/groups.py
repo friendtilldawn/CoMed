@@ -124,7 +124,7 @@ def my_groups(user=Depends(get_current_user), con=Depends(get_db, scope="functio
         out.append({"id": g["id"], "name": g["name"], "icon": g["icon"], "members_count": n, "faces": faces,
                     "last": gmsg(con, last, me, people) if last else None, "unread": unread,
                     "activity_at": g["last_message_at"] or g["created_at"], "together_active": bool(active),
-                    "streak": chat_streak(con, f"g:{g['id']}", user)["current"]})
+                    **_streak_fields(chat_streak(con, f"g:{g['id']}", user))})
     return out
 
 
@@ -278,3 +278,7 @@ def group_unsend(gid: int, mid: int, user=Depends(get_current_user), con=Depends
     except Exception:
         pass
     return {"ok": True}
+
+
+def _streak_fields(st: dict) -> dict:
+    return {"streak": st["current"], "streak_today": st["today"]}

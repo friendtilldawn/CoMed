@@ -124,3 +124,89 @@ export function ReportDialog({ card, open, onClose, onChanged, onHidden }) {
     </Modal>
   )
 }
+
+/** Flag a quiz question: "edit later" for people who can edit the quiz, "report a problem" for everyone. */
+export function QuestionReportDialog({ question, open, onClose }) {
+  const { t, errorText } = useT()
+  const toast = useToast()
+  const { refresh } = useSocialCounts()
+  const [state, setState] = useState(null)
+  const [reason, setReason] = useState('wrong')
+  const [note, setNote] = useState('')
+  const [editNote, setEditNote] = useState('')
+  useEffect(() => {
+    if (!open || !question) return
+    setState(null)
+    api.get(`/api/questions/${question.id}/reports`).then((s) => {
+      setState(s)
+      setReason(s.mine.report?.reason || 'wrong')
+      setNote(s.mine.report?.note || '')
+      setEditNote(s.mine.edit?.note || '')
+    }).catch((e) => toast(errorText(e), 'error'))
+  }, [open, question?.id]) // eslint-disable-line react-hooks/exhaustive-deps
+  const run = async (fn, msg) => {
+    try {
+      await fn()
+      if (msg) toast(msg)
+      refresh?.()
+      onClose()
+    } catch (e) {
+      toast(errorText(e), 'error')
+    }
+  }
+  if (!open) return null
+  const mine = state?.mine || {}
+  const base = `/api/questions/${question.id}`
+  return (
+    <Modal open={open} onClose={onClose} title={t('flag_question')}>
+      {!state ? <p className="muted">…</p> : (
+        <div className="form report-dialog">
+          {state.can_edit && (
+            <section className="report-sec">
+              <h3>{t('edit_later')}</h3>
+              <p className="small muted">{t('edit_later_hint_q')}</p>
+              <input value={editNote} onChange={(e) => setEditNote(e.target.value)} placeholder={t('edit_later_ph')} maxLength={300} />
+              <div className="row-actions">
+                <button className="btn btn-small btn-primary" onClick={() => run(() => api.post(`${base}/report`, { kind: 'edit', reason: 'other', note: editNote }), t('flagged_edit_later'))}>
+                  <Icon name="flag" size={16} /> {mine.edit ? t('update') : t('flag_edit_later')}
+                </button>
+                {mine.edit && <button className="btn btn-small btn-ghost" onClick={() => run(() => api.del(`${base}/report?kind=edit`), t('flag_removed'))}>{t('remove_flag')}</button>}
+                <Link className="btn btn-small btn-ghost" to={`/questions/${question.id}/edit`} target="_blank" rel="noreferrer"><Icon name="edit" size={16} /> {t('edit_question')}</Link>
+              </div>
+            </section>
+          )}
+          <section className="report-sec">
+            <h3>{t('report_problem')}</h3>
+            <p className="small muted">{state.can_edit ? t('report_hint_editor') : t('report_hint_q')}</p>
+            <div className="chip-row">
+              {REASONS.map((r) => (
+                <button key={r} type="button" className={`chip ${reason === r ? 'chip-active' : ''}`} onClick={() => setReason(r)}>{t('reason_' + r)}</button>
+              ))}
+            </div>
+            <textarea rows={3} value={note} onChange={(e) => setNote(e.target.value)} placeholder={t('report_note_ph')} maxLength={1000} />
+            <div className="row-actions">
+              <button className="btn btn-small btn-primary" onClick={() => run(() => api.post(`${base}/report`, { kind: 'report', reason, note }), t('report_sent'))}>
+                {mine.report ? t('update_report') : t('send_report')}
+              </button>
+              {mine.report && <button className="btn btn-small btn-ghost" onClick={() => run(() => api.del(`${base}/report?kind=report`), t('report_withdrawn'))}>{t('withdraw_report')}</button>}
+            </div>
+          </section>
+          {state.can_edit && state.open?.length > 0 && (
+            <section className="report-sec">
+              <h3>{t('open_reports_n', { n: state.open.length })}</h3>
+              <ul className="report-list">
+                {state.open.map((r) => (
+                  <li key={r.id}><b>{r.kind === 'edit' ? t('edit_later') : t('reason_' + r.reason)}</b>{r.note && <> · {r.note}</>} <span className="muted small">· {r.by_name}</span></li>
+                ))}
+              </ul>
+              <div className="row-actions">
+                <button className="btn btn-small btn-ghost" onClick={() => run(() => api.post(`${base}/reports/resolve`, { status: 'resolved' }), t('marked_fixed'))}><Icon name="check" size={16} /> {t('mark_fixed')}</button>
+                <Link className="btn btn-small btn-ghost" to="/fix" onClick={onClose}>{t('nav_fix')}</Link>
+              </div>
+            </section>
+          )}
+        </div>
+      )}
+    </Modal>
+  )
+}

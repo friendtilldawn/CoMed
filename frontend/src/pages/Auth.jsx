@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { api } from '../api'
 import { Brand } from '../components/Layout'
 import Icon from '../components/Icon'
@@ -23,22 +23,24 @@ function inviteFromUrl() {
   return (m?.[1] || new URLSearchParams(window.location.search).get('invite') || '').toUpperCase()
 }
 
-function InviteField({ value, onChange }) {
+function InviteField({ value, onChange, onCheck }) {
   const { t } = useT()
   const [check, setCheck] = useState(null)
   useEffect(() => {
     const code = value.trim()
-    if (code.replace(/-/g, '').length < 8) return setCheck(null)
+    if (code.replace(/-/g, '').length < 8) { setCheck(null); onCheck?.(null); return }
     let live = true
     const h = setTimeout(() => {
-      api.get(`/api/auth/invite/${encodeURIComponent(code)}`).then((r) => live && setCheck(r)).catch(() => live && setCheck(null))
+      api.get(`/api/auth/invite/${encodeURIComponent(code)}`)
+        .then((r) => { if (live) { setCheck(r); onCheck?.(r) } })
+        .catch(() => { if (live) { setCheck(null); onCheck?.(null) } })
     }, 250)
     return () => { live = false; clearTimeout(h) }
-  }, [value])
+  }, [value]) // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <label className="field">
       <span className="field-label">{t('invite_code')}</span>
-      <input value={value} onChange={onChange} placeholder="ABCD-EFGH" autoCapitalize="characters" autoCorrect="off" spellCheck={false} required className="mono-input" />
+      <input value={value} onChange={onChange} placeholder="ABCD-EFGH" autoCapitalize="characters" autoCorrect="off" spellCheck={false} required className="mono-input" autoFocus />
       {check?.valid && <span className="field-hint ok-text"><Icon name="check" size={14} /> {t('invite_ok')}</span>}
       {check && !check.valid && <span className="field-hint err-text">{t('err_' + check.reason)}</span>}
       {!check && <span className="field-hint">{t('invite_code_hint')}</span>}
@@ -57,9 +59,20 @@ export default function AuthPage({ setup }) {
   const [f, setF] = useState(() => ({ ...EMPTY, invite: urlInvite }))
   const [error, setError] = useState(null)
   const [busy, setBusy] = useState(false)
+  // When joining needs a code, sign-up is two steps: the code first, then the account.
+  const [codeCheck, setCodeCheck] = useState(null)
+  const [codeOk, setCodeOk] = useState(false)
   const register = mode === 'register'
-  const newAccount = setup || register
+  const needCode = register && regMode === 'invite'
+  const codeStep = needCode && !codeOk
+  const newAccount = setup || (register && !codeStep)
   const set = (k) => (e) => setF((s) => ({ ...s, [k]: e.target.type === 'checkbox' ? e.target.checked : e.target.value }))
+
+  // Opened from an invite link: once the code checks out, go straight to the account form.
+  const autoNext = useRef(!!urlInvite)
+  useEffect(() => {
+    if (autoNext.current && codeCheck?.valid) { autoNext.current = false; setCodeOk(true) }
+  }, [codeCheck])
 
   const switchMode = (m) => {
     setMode(m)
@@ -70,6 +83,11 @@ export default function AuthPage({ setup }) {
   const submit = async (e) => {
     e.preventDefault()
     setError(null)
+    if (codeStep) {
+      if (codeCheck?.valid) setCodeOk(true)
+      else setError(codeCheck ? t('err_' + codeCheck.reason) : t('invite_code_hint'))
+      return
+    }
     if (newAccount && f.password !== f.confirm) {
       setError(t('err_password_mismatch'))
       return
@@ -95,7 +113,7 @@ export default function AuthPage({ setup }) {
     <div className="auth">
       <div className="auth-grid" aria-hidden="true">
         <svg viewBox="0 0 600 120" preserveAspectRatio="none">
-          <path d="M0 70h120l12-18 12 36 16-70 14 70 10-18h80l10-10 10 10h316" />
+          <path d="M0 70h96c6 0 9-12 16-12s10 12 16 12h18l5 9 12-62 13 72 7-19h16c8 0 12-16 21-16s13 16 21 16h263" />
         </svg>
       </div>
       <form className="auth-card" onSubmit={submit}>
@@ -107,20 +125,24 @@ export default function AuthPage({ setup }) {
           </div>
         )}
         <h1>{setup ? t('setup_title') : register ? t('register_title') : t('login_title')}</h1>
-        <p className="muted">{setup ? t('setup_sub') : register ? (urlInvite ? t('register_sub_invited', { site: site?.site_name || 'CoMed' }) : t('register_sub')) : t('login_sub')}</p>
+        <p className="muted">{setup ? t('setup_sub') : codeStep ? t('register_code_first') : register ? (urlInvite ? t('register_sub_invited', { site: site?.site_name || 'CoMed' }) : t('register_sub')) : t('login_sub')}</p>
         <LangSwitch />
-        {register && regMode === 'invite' && <InviteField value={f.invite} onChange={(e) => setF((s) => ({ ...s, invite: e.target.value.toUpperCase() }))} />}
+        {codeStep && <InviteField value={f.invite} onChange={(e) => setF((s) => ({ ...s, invite: e.target.value.toUpperCase() }))} onCheck={setCodeCheck} />}
+        {needCode && codeOk && (
+          <p className="code-ok small"><Icon name="check" size={15} /> {t('invite_code')}: <b className="mono-code">{f.invite}</b>
+            <button type="button" className="link-btn" onClick={() => { setCodeOk(false); setError(null) }}>{t('change')}</button></p>
+        )}
         {newAccount && (
           <label className="field">
             <span className="field-label">{t('display_name')}</span>
-            <input value={f.display_name} onChange={set('display_name')} autoComplete="name" placeholder={t('display_name_ph')} />
+            <input value={f.display_name} onChange={set('display_name')} autoComplete="name" />
           </label>
         )}
-        {newAccount && <StagePicker value={f.stage} onChange={(s) => setF((x) => ({ ...x, stage: s }))} label={t('stage_signup')} />}
-        <label className="field">
+        {newAccount && <StagePicker value={f.stage} onChange={(s) => setF((x) => ({ ...x, stage: s }))} label={t('stage_signup')} dropdown />}
+        {!codeStep && <label className="field">
           <span className="field-label">{newAccount ? t('username') : t('username_or_email')}</span>
           <input value={f.username} onChange={set('username')} autoComplete="username" required minLength={2} autoCapitalize="none" autoCorrect="off" spellCheck={false} />
-        </label>
+        </label>}
         {newAccount && (
           <label className="field">
             <span className="field-label">{t('email')}</span>
@@ -128,11 +150,11 @@ export default function AuthPage({ setup }) {
             <span className="field-hint">{t('email_hint')}</span>
           </label>
         )}
-        <label className="field">
+        {!codeStep && <label className="field">
           <span className="field-label">{t('password')}</span>
           <input type="password" value={f.password} onChange={set('password')} autoComplete={newAccount ? 'new-password' : 'current-password'} required minLength={6} />
           {newAccount && <span className="field-hint">{t('password_hint')}</span>}
-        </label>
+        </label>}
         {newAccount && (
           <label className="field">
             <span className="field-label">{t('confirm_password')}</span>
@@ -145,10 +167,9 @@ export default function AuthPage({ setup }) {
             <label><input type="checkbox" checked={f.seed_demo} onChange={set('seed_demo')} /> {t('seed_demo')}</label>
           </fieldset>
         )}
-        {register && <p className="small muted auth-note">{t('register_role_note')}</p>}
         {error && <p className="form-error" role="alert">{error}</p>}
-        <button className="btn btn-primary btn-block" disabled={busy}>
-          {newAccount ? t('create_account') : t('sign_in')}
+        <button className="btn btn-primary btn-block" disabled={busy || (codeStep && !codeCheck?.valid)}>
+          {codeStep ? t('continue') : newAccount ? t('create_account') : t('sign_in')}
         </button>
         {!setup && !canRegister && <p className="small muted auth-note">{t('ask_admin_for_account')}</p>}
       </form>

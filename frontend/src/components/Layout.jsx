@@ -8,6 +8,9 @@ import { usePopover } from './Popover'
 import { pushBlocker, registerSW, currentSubscription, enablePush } from './push'
 import { Avatar, StatusDot, StatusSelect, statusFromMode, timeAgo, useSocialCounts } from './Social'
 import SocialPanel from './SocialPanel'
+import { Modal } from './ui'
+import { InstallButton } from './InstallApp'
+import { nextTier, tierOf, TIERS } from './Fire'
 
 const store = {
   get: (k, d) => { try { const v = localStorage.getItem(k); return v === null ? d : v === '1' } catch { return d } },
@@ -211,7 +214,7 @@ function CoursePill({ collapsed }) {
   const { t, errorText } = useT()
   const toast = useToast()
   const nav = useNavigate()
-  const pop = usePopover()
+  const [open, setOpen] = useState(false)
   const { user } = useAuth()
   const [courses, setCourses] = useState(null)
   const [active, setActive] = useState(null)
@@ -232,15 +235,15 @@ function CoursePill({ collapsed }) {
         await api.post(`/api/courses/${c.id}/activate`)
         setActive(c)
       }
-      pop.setOpen(false)
+      setOpen(false)
       nav(`/courses/${c.id}`)
     } catch (e) {
       toast(errorText(e), 'error')
     }
   }
   return (
-    <div className="course-pill-wrap" ref={pop.ref}>
-      <button className="course-pill" onClick={pop.toggle} aria-expanded={pop.open} title={collapsed ? active?.title : t('switch_course')}>
+    <div className="course-pill-wrap">
+      <button className="course-pill" onClick={() => setOpen(true)} aria-haspopup="dialog" aria-expanded={open} title={collapsed ? active?.title : t('switch_course')}>
         <span className="course-pill-icon" style={{ background: active?.color || 'var(--brand-soft)' }}>{active?.icon || '📚'}</span>
         <span className="course-pill-text">
           <span className="small muted">{t('current_course')}</span>
@@ -248,23 +251,63 @@ function CoursePill({ collapsed }) {
         </span>
         <Icon name="down" size={16} className="course-pill-chev" />
       </button>
-      {pop.open && (
-        <div className="popover course-pop" role="menu">
-          <p className="pop-label">{t('your_courses')}</p>
-          {focus.length > 0 && <p className="pop-note small muted">{t('switch_follows_focus')}</p>}
-          {(courses || []).map((c) => (
-            <button key={c.id} role="menuitem" className={`pop-item ${active?.id === c.id ? 'on' : ''}`} onClick={() => pick(c)}>
-              <span className="course-emoji">{c.icon}</span> <span className="pop-item-text">{c.title}</span>
-              {focus.includes(c.id) && <span className="focus-dot" title={t('in_focus')}><Icon name="target" size={14} /></span>}
-              {active?.id === c.id && <Icon name="check" size={16} />}
-            </button>
-          ))}
-          <div className="pop-sep" />
-          <Link to="/discover" className="pop-item"><Icon name="compass" size={18} /> {t('find_more_courses')}</Link>
-          <Link to="/import" className="pop-item"><Icon name="upload" size={18} /> {t('create_or_import')}</Link>
-        </div>
-      )}
+      <CourseSheet open={open} onClose={() => setOpen(false)} courses={courses || []} active={active} focus={focus} onPick={pick} />
     </div>
+  )
+}
+
+/** Switch course: a searchable, scrollable list (focus courses first), with links to find, make and arrange courses. */
+function CourseSheet({ open, onClose, courses, active, focus, onPick }) {
+  const { t } = useT()
+  const [q, setQ] = useState('')
+  useEffect(() => { if (open) setQ('') }, [open])
+  const needle = q.trim().toLowerCase()
+  const shown = needle ? courses.filter((c) => c.title.toLowerCase().includes(needle)) : courses
+  const inFocus = shown.filter((c) => focus.includes(c.id))
+  const rest = shown.filter((c) => !focus.includes(c.id))
+  const row = (c) => {
+    const pct = c.cards_count ? Math.round((c.my_learned / c.cards_count) * 100) : 0
+    return (
+      <li key={c.id}>
+        <button className={`cs-row ${active?.id === c.id ? 'on' : ''}`} onClick={() => onPick(c)} style={{ '--course-color': c.color }}>
+          <span className="course-icon small-icon">{c.icon}</span>
+          <span className="cs-text">
+            <b>{c.title}</b>
+            <span className="small muted">{t('cs_meta', { pct, n: c.cards_count })}</span>
+            {c.cards_count > 0 && <span className="cs-bar"><i style={{ width: `${pct}%` }} /></span>}
+          </span>
+          {active?.id === c.id ? <span className="pill pill-brand">{t('current_course')}</span> : <Icon name="right" size={16} className="muted" />}
+        </button>
+      </li>
+    )
+  }
+  return (
+    <Modal open={open} onClose={onClose} title={t('current_course')}>
+      <div className="course-sheet">
+        {courses.length > 5 && (
+          <div className="search-box sm"><Icon name="search" size={16} /><input value={q} onChange={(e) => setQ(e.target.value)} placeholder={t('cs_search')} autoFocus /></div>
+        )}
+        {inFocus.length > 0 && (
+          <section>
+            <p className="cs-head"><Icon name="target" size={15} /> {t('in_focus')}</p>
+            <p className="small muted cs-note">{t('switch_follows_focus')}</p>
+            <ul className="cs-list">{inFocus.map(row)}</ul>
+          </section>
+        )}
+        {rest.length > 0 && (
+          <section>
+            {inFocus.length > 0 && <p className="cs-head">{t('joined_courses')}</p>}
+            <ul className="cs-list">{rest.map(row)}</ul>
+          </section>
+        )}
+        {!shown.length && <p className="muted small">{courses.length ? t('no_results') : t('cs_none')}</p>}
+        <div className="cs-links">
+          <Link to="/discover" className="btn btn-ghost btn-small" onClick={onClose}><Icon name="compass" size={16} /> {t('find_more_courses')}</Link>
+          {courses.length > 1 && <Link to="/discover?arrange=1" className="btn btn-ghost btn-small" onClick={onClose}><Icon name="grip" size={16} /> {t('cs_arrange')}</Link>}
+          <Link to="/import" className="btn btn-ghost btn-small" onClick={onClose}><Icon name="upload" size={16} /> {t('create_or_import')}</Link>
+        </div>
+      </div>
+    </Modal>
   )
 }
 
@@ -278,17 +321,23 @@ function StreakChip({ counts }) {
     <div className="pop-wrap" ref={pop.ref}>
       <button className={`streak-chip ${lit ? 'lit' : 'unlit'}`} onClick={pop.toggle} aria-expanded={pop.open}
         title={lit ? t('streak_safe') : t('streak_not_yet')}>
-        <Flame size={22} lit={lit} /> <b>{counts.streak}</b>
+        <Flame size={22} lit={lit} days={counts.streak} /> <b>{counts.streak}</b>
       </button>
       {pop.open && (
         <div className="popover streak-pop">
           <div className="streak-pop-head">
-            <Flame size={54} lit={lit} />
+            <Flame size={54} lit={lit} days={counts.streak} />
             <div>
               <b className="streak-pop-num">{t('n_day_streak', { n: counts.streak })}</b>
               <span className="small muted">{lit ? t('streak_safe') : counts.streak ? t('streak_at_risk_short') : t('streak_start')}</span>
             </div>
           </div>
+          {counts.streak > 0 && (
+            <p className="small streak-tier">
+              <span className={`fm-tier t-${TIERS[tierOf(counts.streak)].key}`}>{t('tier_' + TIERS[tierOf(counts.streak)].key)}</span>
+              {nextTier(counts.streak) && <span className="muted">{t('fire_next', { tier: t('tier_' + nextTier(counts.streak).key), n: nextTier(counts.streak).from })}</span>}
+            </p>
+          )}
           <div className="week-dots">
             {days.map((d) => (
               <span key={d.date} className={`week-dot ${d.count ? 'on' : ''}`}>
@@ -307,7 +356,8 @@ function StreakChip({ counts }) {
 
 // ------------------------------------------------------------------ notifications
 const KIND_ICON = { reminder_due: '🛰️', reminder_new: '🪐', reminder_generic: '☄️', streak_risk: '🔥', milestone: '🏆',
-  paused: '😢', friend_request: '👋', friend_accepted: '🤝', test: '🔔' }
+  paused: '😢', friend_request: '👋', friend_accepted: '🤝', test: '🔔', together_started: '🔥', together_done: '🔥',
+  card_report: '🩺', question_report: '🩺' }
 
 function NotificationBell({ count }) {
   const { t, lang } = useT()
@@ -408,6 +458,31 @@ function UserViewBanner() {
   )
 }
 
+/** Light / dark / follow the device, one tap from the profile menu. */
+function ThemeSwitch() {
+  const { t, errorText } = useT()
+  const { user, updateMe } = useAuth()
+  const toast = useToast()
+  const cur = user?.settings?.theme || 'auto'
+  const set = async (th) => {
+    if (th === cur) return
+    localStorage.setItem('ms_theme', th)
+    try { await updateMe({ settings: { theme: th } }) } catch (e) { toast(errorText(e), 'error') }
+  }
+  return (
+    <div className="pop-lang pop-theme">
+      <span className="small muted">{t('theme_mode')}</span>
+      <div className="lang-toggle theme-toggle" role="radiogroup" aria-label={t('theme_mode')}>
+        {[['light', 'sun'], ['dark', 'moon'], ['auto', 'globe']].map(([th, icon]) => (
+          <button key={th} role="radio" aria-checked={cur === th} className={cur === th ? 'on' : ''} onClick={() => set(th)} title={t('theme_' + th)} aria-label={t('theme_' + th)}>
+            <Icon name={icon} size={15} />
+          </button>
+        ))}
+      </div>
+    </div>
+  )
+}
+
 // ------------------------------------------------------------------ profile menu
 function AvatarMenu() {
   const { t, lang, setLang, errorText } = useT()
@@ -446,6 +521,7 @@ function AvatarMenu() {
             <Link to="/fix" className="pop-item" role="menuitem"><Icon name="flag" size={18} /> {t('nav_fix')}{toFix > 0 && <span className="badge pop-badge">{toFix}</span>}</Link>
           )}
           <Link to="/settings" className="pop-item" role="menuitem"><Icon name="settings" size={18} /> {t('nav_settings')}</Link>
+          <InstallButton onDone={() => pop.setOpen(false)} />
           {user.is_admin && <Link to="/admin" className="pop-item" role="menuitem"><Icon name="shield" size={18} /> {t('nav_admin')}</Link>}
           {(user.is_admin || user.viewing_as_user) && (
             <button className="pop-item" role="menuitem" onClick={() => { pop.setOpen(false); setView(!user.viewing_as_user) }}>
@@ -453,6 +529,7 @@ function AvatarMenu() {
             </button>
           )}
           <div className="pop-sep" />
+          <ThemeSwitch />
           <div className="pop-lang">
             <span className="small muted">{t('language')}</span>
             <div className="lang-toggle" role="group" aria-label={t('language')}>

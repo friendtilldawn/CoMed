@@ -141,7 +141,11 @@ class RegisterIn(BaseModel):
 
 
 @router.get("/auth/invite/{code}")
-def invite_status(code: str, con=Depends(get_db, scope="function")):
+def invite_status(code: str, request: Request, con=Depends(get_db, scope="function")):
+    """Sign-up step 1 when joining needs a code. Throttled, so codes can't be guessed by trying many."""
+    from ..throttle import check, client_ip, hit
+    check("invite-check-ip", client_ip(request), limit=60, window=600)
+    hit("invite-check-ip", client_ip(request))
     inv, reason = check_invite(con, code)
     return {"valid": inv is not None, "reason": reason, "registration": site_settings(con)["registration"]}
 

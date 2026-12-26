@@ -62,10 +62,11 @@ COPY = {
         ],
         "friend_request": [("{name} ingin berteman 👋", "Terima, lalu kalian bisa saling pantau progres dari orbit masing-masing.")],
         "friend_accepted": [("{name} menerima permintaanmu 🤝", "Sekarang kalian satu awak. Siapa duluan sampai subtopik berikutnya?")],
-        "together_started": [("{name} mengajak belajar bareng 🤝", "{title}. Soalnya sama untuk semua, selesaikan supaya streak chat kalian jalan.")],
+        "together_started": [("{name} mengajak belajar bareng 🔥", "{title}. Soalnya sama untuk semua, selesaikan supaya streak chat kalian jalan.")],
         "together_done": [("Semua sudah selesai 🔥", "{title} beres bareng-bareng. Streak chat kalian bertambah."),],
         "test": [("Halo dari Kome ☄️", "Sinyal diterima! Notifikasi sudah aktif di perangkat ini.")],
-        "card_report": [("{name} melaporkan kartu 🩺", "Di {course}: {reason}. Cek di Kartu perlu diperbaiki.")],
+        "card_report": [("{name} melaporkan kartu 🩺", "Di {course}: {reason}. Cek di Perlu diperbaiki.")],
+        "question_report": [("{name} melaporkan soal kuis 🩺", "Di {course}: {reason}. Cek di Perlu diperbaiki.")],
     },
     "en": {
         "reminder_due": [
@@ -124,10 +125,11 @@ COPY = {
         ],
         "friend_request": [("{name} wants to be friends 👋", "Accept and you can watch each other's progress from your own orbits.")],
         "friend_accepted": [("{name} accepted your request 🤝", "You're on the same crew now. Who reaches the next subtopic first?")],
-        "together_started": [("{name} wants to study together 🤝", "{title}. Same items for everyone; finish it to keep your chat streak going.")],
+        "together_started": [("{name} wants to study together 🔥", "{title}. Same items for everyone; finish it to keep your chat streak going.")],
         "together_done": [("Everyone finished 🔥", "{title} is done, together. Your chat streak grows."),],
         "test": [("Hello from Kome ☄️", "Signal received! Notifications are on for this device.")],
-        "card_report": [("{name} reported a card 🩺", "In {course}: {reason}. Have a look in Cards to fix.")],
+        "card_report": [("{name} reported a card 🩺", "In {course}: {reason}. Have a look in To fix.")],
+        "question_report": [("{name} reported a quiz question 🩺", "In {course}: {reason}. Have a look in To fix.")],
     },
 }
 

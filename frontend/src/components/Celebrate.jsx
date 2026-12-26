@@ -1,6 +1,9 @@
 // Kome the comet, the streak celebration after the first session of the day, and Home nudges.
 import { useEffect, useState } from 'react'
 import { useT } from '../context'
+import { Flame, FireMoment, isTierStart, markFireSeen } from './Fire'
+
+export { Flame }
 
 /** Kome: the app's comet mascot. mood: happy | worried | party | sleepy */
 export function Kome({ mood = 'happy', size = 96, className = '' }) {
@@ -38,15 +41,6 @@ export function Kome({ mood = 'happy', size = 96, className = '' }) {
   )
 }
 
-export function Flame({ size = 120, lit = true }) {
-  return (
-    <svg viewBox="0 0 64 80" width={size * 0.8} height={size} className={`flame ${lit ? 'lit' : ''}`} aria-hidden="true">
-      <path className="flame-outer" d="M32 2c4 14 22 22 22 44a22 22 0 0 1-44 0c0-10 5-17 10-22 0 8 4 12 8 13-3-12 0-24 4-35z" />
-      <path className="flame-inner" d="M32 38c2 7 11 11 11 21a11 11 0 0 1-22 0c0-5 3-8 5-10 0 4 2 6 4 6-1-6 0-11 2-17z" />
-    </svg>
-  )
-}
-
 // The first answer of the day returns a streak event; sessions hand it here and the done screen shows it.
 let pending = null
 export function captureStreak(r) {
@@ -67,12 +61,17 @@ export function StreakCelebration() {
     return () => window.removeEventListener('keydown', onKey)
   }, [ev])
   if (!ev) return null
+  if (isTierStart(ev.streak)) {
+    // Day 1, or the first day of a new flame colour: the big moment instead of the card.
+    return <FireMoment days={ev.streak} title={ev.title} body={ev.body} longest={ev.longest}
+      onClose={() => { markFireSeen('solo', ev.streak); setEv(null) }} />
+  }
   return (
     <div className={`celebrate ${ev.milestone ? 'milestone' : ''}`} role="dialog" aria-modal="true" aria-label={ev.title}>
       {ev.milestone && <div className="confetti" aria-hidden="true">{Array.from({ length: 28 }, (_, i) => <i key={i} style={{ '--i': i }} />)}</div>}
       <div className="celebrate-card">
         <div className="celebrate-flame">
-          <Flame size={150} />
+          <Flame size={150} days={ev.streak} />
           <span className="celebrate-num">{ev.streak}</span>
         </div>
         <h2>{ev.title}</h2>

@@ -79,6 +79,90 @@ def featured_order(data: OrderIn, editor=Depends(require_editor), con=Depends(ge
     return {"ok": True, "ids": ordered}
 
 
+# ------------------------------------------------------------------ featured categories
+class CategoryIn(BaseModel):
+    name_id: str | None = None
+    name_en: str | None = None
+
+
+def _clean_name(v) -> str:
+    return " ".join((v or "").split())[:40]
+
+
+def categories(con) -> list[dict]:
+    """Every category in order, with how many featured courses it holds."""
+    return [dict(r) for r in con.execute(
+        "SELECT g.id, g.name_id, g.name_en, g.position, (SELECT COUNT(*) FROM courses c WHERE c.category_id=g.id "
+        "AND c.visibility='featured') AS courses FROM course_categories g ORDER BY g.position, g.id")]
+
+
+@router.get("/admin/course-categories")
+def list_categories(editor=Depends(require_editor), con=Depends(get_db, scope="function")):
+    featured = rows_to_list(con.execute(
+        "SELECT id, title, icon, category_id FROM courses WHERE visibility='featured' ORDER BY position, id"))
+    return {"categories": categories(con), "featured": featured}
+
+
+@router.post("/admin/course-categories")
+def create_category(data: CategoryIn, editor=Depends(require_editor), con=Depends(get_db, scope="function")):
+    name_id, name_en = _clean_name(data.name_id), _clean_name(data.name_en)
+    if not (name_id or name_en):
+        raise HTTPException(400, "category_name_required")
+    if con.execute("SELECT COUNT(*) FROM course_categories").fetchone()[0] >= 30:
+        raise HTTPException(400, "too_many_categories")
+    pos = (con.execute("SELECT MAX(position) FROM course_categories").fetchone()[0] or 0) + 1
+    cid = con.execute("INSERT INTO course_categories(name_id, name_en, position, created_at) VALUES (?,?,?,?)",
+                      (name_id or name_en, name_en or name_id, pos, now())).lastrowid
+    return {"id": cid, "categories": categories(con)}
+
+
+@router.patch("/admin/course-categories/{cat_id}")
+def update_category(cat_id: int, data: CategoryIn, editor=Depends(require_editor), con=Depends(get_db, scope="function")):
+    row = con.execute("SELECT * FROM course_categories WHERE id=?", (cat_id,)).fetchone()
+    if not row:
+        raise HTTPException(404, "not_found")
+    name_id = _clean_name(data.name_id) if data.name_id is not None else row["name_id"]
+    name_en = _clean_name(data.name_en) if data.name_en is not None else row["name_en"]
+    if not (name_id or name_en):
+        raise HTTPException(400, "category_name_required")
+    con.execute("UPDATE course_categories SET name_id=?, name_en=? WHERE id=?", (name_id or name_en, name_en or name_id, cat_id))
+    return {"categories": categories(con)}
+
+
+@router.delete("/admin/course-categories/{cat_id}")
+def delete_category(cat_id: int, editor=Depends(require_editor), con=Depends(get_db, scope="function")):
+    """Its courses stay featured, just without a category."""
+    con.execute("UPDATE courses SET category_id=NULL WHERE category_id=?", (cat_id,))
+    con.execute("DELETE FROM course_categories WHERE id=?", (cat_id,))
+    return {"categories": categories(con)}
+
+
+@router.put("/admin/course-categories/order")
+def order_categories(data: OrderIn, editor=Depends(require_editor), con=Depends(get_db, scope="function")):
+    have = [r[0] for r in con.execute("SELECT id FROM course_categories ORDER BY position, id")]
+    ordered = [i for i in dict.fromkeys(data.ids) if i in have] + [i for i in have if i not in data.ids]
+    for pos, cid in enumerate(ordered):
+        con.execute("UPDATE course_categories SET position=? WHERE id=?", (pos, cid))
+    return {"categories": categories(con)}
+
+
+class CategoryAssignIn(BaseModel):
+    course_id: int
+    category_id: int | None = None
+
+
+@router.put("/admin/course-categories/assign")
+def assign_category(data: CategoryAssignIn, editor=Depends(require_editor), con=Depends(get_db, scope="function")):
+    """Put a featured course in a category (or none)."""
+    c = con.execute("SELECT id, visibility FROM courses WHERE id=?", (data.course_id,)).fetchone()
+    if not c or c["visibility"] != "featured":
+        raise HTTPException(404, "not_found")
+    if data.category_id is not None and not con.execute("SELECT 1 FROM course_categories WHERE id=?", (data.category_id,)).fetchone():
+        raise HTTPException(404, "not_found")
+    con.execute("UPDATE courses SET category_id=? WHERE id=?", (data.category_id, data.course_id))
+    return {"ok": True, "categories": categories(con)}
+
+
 class CommunityOrderIn(BaseModel):
     ids: list[int] = []
     mode: str | None = None  # "popular" goes back to most-joined-first; anything else saves `ids` as the order

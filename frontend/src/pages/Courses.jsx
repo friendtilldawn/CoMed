@@ -94,6 +94,11 @@ function CourseCard({ c, onChanged }) {
         <div className="course-top">
           <h3>{c.title}</h3>
           {c.active && <span className="pill pill-brand">{t('active')}</span>}
+          {!c.joined && c.locked && (
+            <span className={`pill course-lock lock-${c.join_policy}`} title={t('join_' + c.join_policy + '_hint')}>
+              <Icon name="lock" size={12} /> {c.price_text || t('join_' + c.join_policy + '_short')}
+            </span>
+          )}
         </div>
         <p className="small muted course-meta">
           {c.visibility === 'featured' ? <><Icon name="star" size={12} /> {t('by_provider')}</> : <>{t('by_user', { name: c.owner_name })}</>}
@@ -106,9 +111,6 @@ function CourseCard({ c, onChanged }) {
         <button className="btn btn-small btn-primary course-join" onClick={join}>
           <Icon name="plus" size={16} /> {t('join')}
         </button>
-      )}
-      {!c.joined && c.locked && (
-        <span className="pill course-lock" title={t('join_' + c.join_policy + '_hint')}><Icon name="lock" size={12} /> {c.price_text || t('join_' + c.join_policy + '_short')}</span>
       )}
     </Link>
   )
@@ -175,7 +177,7 @@ export function Discover() {
             {notJoined(disc.data.featured).length === 0 ? (
               <p className="muted small">{disc.data.featured.length ? t('featured_all_joined') : t('no_featured')}</p>
             ) : (
-              <div className="course-grid">{notJoined(disc.data.featured).map((c) => <CourseCard key={c.id} c={c} />)}</div>
+              <FeaturedByCategory list={notJoined(disc.data.featured)} categories={disc.data.categories || []} />
             )}
           </section>
           <JoinedCourses mine={mine} term={term} />
@@ -194,11 +196,36 @@ export function Discover() {
   )
 }
 
+/** Featured courses, grouped under the categories admins set up (in their order). Courses without one come last. */
+function FeaturedByCategory({ list, categories }) {
+  const { t, lang } = useT()
+  const groups = categories.map((g) => ({ g, items: list.filter((c) => c.category_id === g.id) })).filter((x) => x.items.length)
+  const rest = list.filter((c) => !categories.some((g) => g.id === c.category_id))
+  if (!groups.length) return <div className="course-grid">{list.map((c) => <CourseCard key={c.id} c={c} />)}</div>
+  return (
+    <div className="featured-cats">
+      {groups.map(({ g, items }) => (
+        <div key={g.id} className="featured-cat">
+          <h3 className="cat-head">{lang === 'en' ? g.name_en : g.name_id} <span className="cat-n">{items.length}</span></h3>
+          <div className="course-grid">{items.map((c) => <CourseCard key={c.id} c={c} />)}</div>
+        </div>
+      ))}
+      {rest.length > 0 && (
+        <div className="featured-cat">
+          <h3 className="cat-head">{t('fcat_other')} <span className="cat-n">{rest.length}</span></h3>
+          <div className="course-grid">{rest.map((c) => <CourseCard key={c.id} c={c} />)}</div>
+        </div>
+      )}
+    </div>
+  )
+}
+
 /** Courses you've joined. Only this section can be put in your own order (Featured and Community are ordered by admins). */
 function JoinedCourses({ mine, term }) {
   const { t, errorText } = useT()
   const toast = useToast()
-  const [arranging, setArranging] = useState(false)
+  const [sp] = useSearchParams()
+  const [arranging, setArranging] = useState(() => sp.has('arrange'))
   const list = mine.data || []
   if (!list.length) return null
   const needle = term.toLowerCase()

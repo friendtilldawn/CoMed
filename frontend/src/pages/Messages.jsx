@@ -6,6 +6,7 @@ import Icon from '../components/Icon'
 import { Avatar, resizeImage, statusText, timeAgo, useSocialCounts } from '../components/Social'
 import { ConfirmButton, Empty, ErrorBox, Field, Modal, Spinner } from '../components/ui'
 import { ChatStreak, TogetherCard, TogetherPicker } from '../components/Together'
+import { ChatFireMoment, Flame, StreakBadge, tierOf, TIERS } from '../components/Fire'
 import { useAuth, useLoad, useT, useToast } from '../context'
 import { VisibilityBadge } from './Courses'
 
@@ -34,7 +35,7 @@ function preview(m, t) {
   if (m.deleted) return t('msg_unsent')
   if (m.kind === 'system') return systemText(m, t)
   const who = m.mine ? `${t('you')}: ` : m.sender ? `${m.sender.display_name}: ` : ''
-  if (m.kind === 'together') return who + '🤝 ' + t('tg_title') + (m.together ? `: ${m.together.title}` : '')
+  if (m.kind === 'together') return who + '🔥 ' + t('tg_title') + (m.together ? `: ${m.together.title}` : '')
   if (m.body) return who + m.body
   if (m.image) return who + t('msg_photo')
   if (m.course || m.had_course) return who + t('msg_course_invite')
@@ -63,10 +64,10 @@ function ConversationList({ activeId, activeGroup }) {
             <span className="group-avatar" style={{ width: 46, height: 46 }}>{c.group.icon}</span>
             <span className="convo-main">
               <span className="convo-top">
-                <b>{c.group.name}</b>
-                <span className="small muted">{c.group.streak > 0 && <span className="convo-streak">🔥{c.group.streak} </span>}{timeAgo(c.group.activity_at, lang)}</span>
+                <b><span className="convo-name">{c.group.name}</span><StreakBadge n={c.group.streak} today={c.group.streak_today} title={t(c.group.streak_today ? 'chat_streak_today' : 'chat_streak_keep', { n: c.group.streak })} /></b>
+                <span className="small muted">{timeAgo(c.group.activity_at, lang)}</span>
               </span>
-              <span className="convo-preview">{c.group.together_active && c.group.last?.kind !== 'together' && <span className="tg-dot" title={t('tg_title')}>🤝 </span>}{preview(c.group.last, t)}</span>
+              <span className="convo-preview">{c.group.together_active && c.group.last?.kind !== 'together' && <span className="tg-dot" title={t('tg_title')}>🔥 </span>}{preview(c.group.last, t)}</span>
             </span>
             {c.group.unread > 0 && <span className="badge">{c.group.unread}</span>}
           </Link>
@@ -77,7 +78,7 @@ function ConversationList({ activeId, activeGroup }) {
             <Avatar user={c.user} size={46} status={c.user.presence.status} />
             <span className="convo-main">
               <span className="convo-top">
-                <b>{c.user.display_name}</b>
+                <b><span className="convo-name">{c.user.display_name}</span><StreakBadge n={c.streak} today={c.streak_today} title={t(c.streak_today ? 'chat_streak_today' : 'chat_streak_keep', { n: c.streak })} /></b>
                 <span className="small muted">{timeAgo(c.last.created_at, lang)}</span>
               </span>
               <span className="convo-preview">{preview(c.last, t)}</span>
@@ -204,7 +205,7 @@ function CoursePicker({ open, onClose, onPick }) {
   )
 }
 
-function Composer({ chat, onSent, together, onTogetherStarted }) {
+function Composer({ chat, onSent, together, onTogetherStarted, streak }) {
   const { t, errorText } = useT()
   const toast = useToast()
   const [body, setBody] = useState('')
@@ -287,7 +288,7 @@ function Composer({ chat, onSent, together, onTogetherStarted }) {
         {!isGroup && <button className="icon-btn" onClick={() => setPicking(true)} disabled={busy} aria-label={t('attach_course')} title={t('attach_course')}><Icon name="book" /></button>}
         <button className={`icon-btn tg-btn ${together ? 'busy' : ''}`} disabled={busy}
           onClick={() => (together ? toast(t('tg_one_at_a_time')) : setTgOpen(true))}
-          aria-label={t('tg_new')} title={together ? t('tg_one_at_a_time') : t('tg_new')}><Icon name="users" /></button>
+          aria-label={t('tg_new')} title={together ? t('tg_one_at_a_time') : t('tg_new')}><Flame size={22} days={streak?.current || 1} /></button>
         <input ref={fileRef} type="file" accept="image/*" hidden onChange={pickImage} />
         <textarea ref={taRef} rows={1} value={body} maxLength={2000} onChange={(e) => setBody(e.target.value)} onKeyDown={onKey} placeholder={t('type_message')} aria-label={t('type_message')} />
         <button className="btn btn-primary send-btn" onClick={send} disabled={busy || !(body.trim() || image || course)} aria-label={t('send')}>
@@ -412,6 +413,7 @@ function Thread({ chat }) {
           </Link>
         )}
         <ChatStreak streak={streak} />
+        <ChatFireMoment scope={isGroup ? `/messages/g/${g?.id}` : `/messages/${u?.id}`} streak={streak} name={g ? g.name : u?.display_name} />
         {g && <button className="icon-btn" onClick={() => setInfo(true)} aria-label={t('group_info')} title={t('group_info')}><Icon name="settings" size={20} /></button>}
       </header>
       <div className="thread-scroll" ref={scroller} onScroll={onScroll}>
@@ -432,7 +434,7 @@ function Thread({ chat }) {
         })}
       </div>
       {state.can_send ? (
-        <Composer chat={chat} together={together && together.status === 'active' ? together : null}
+        <Composer chat={chat} streak={streak} together={together && together.status === 'active' ? together : null}
           onSent={(m) => { stick.current = true; setMsgs((all) => [...all, m]) }}
           onTogetherStarted={() => { stick.current = true; poll() }} />
       ) : (
@@ -546,7 +548,7 @@ function GroupInfo({ open, group, onClose, onChanged, onLeft }) {
           <input value={name} maxLength={60} onChange={(e) => setName(e.target.value)}
             onBlur={() => name.trim() && name.trim() !== group.name && call(() => api.patch(`/api/groups/${group.id}`, { name }))} />
         </Field>
-        {group.streak?.current > 0 && <p className="tg-streak-line small"><Icon name="fire" size={16} /> {t('chat_streak_info', { n: group.streak.current, best: group.streak.longest })}</p>}
+        {group.streak?.current > 0 && <p className="tg-streak-line small"><Flame size={18} days={group.streak.current} lit={group.streak.today} /> {t('chat_streak_info', { n: group.streak.current, best: group.streak.longest })} <span className={`fm-tier t-${TIERS[tierOf(group.streak.current)].key}`}>{t('tier_' + TIERS[tierOf(group.streak.current)].key)}</span></p>}
         <div className="week-head">
           <p className="field-label">{t('n_members', { n: group.members.length })}</p>
           {!adding && <button className="btn btn-ghost btn-small" onClick={() => setAdding(true)}><Icon name="plus" size={15} /> {t('add_people')}</button>}

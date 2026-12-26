@@ -58,7 +58,7 @@ async def _notification_loop():
 
 # The interactive API docs are off unless COMED_API_DOCS=1 (no need to publish the API map).
 _DOCS = os.environ.get("COMED_API_DOCS") == "1"
-app = FastAPI(title="CoMed", version="1.9.1", docs_url="/api/docs" if _DOCS else None, redoc_url=None,
+app = FastAPI(title="CoMed", version="1.11.0", docs_url="/api/docs" if _DOCS else None, redoc_url=None,
               openapi_url="/api/openapi.json" if _DOCS else None, lifespan=lifespan)
 # JSON and the app's JS/CSS shrink 5-10x; PDFs, pictures and partial (range) responses are left alone.
 app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=5,
@@ -111,7 +111,7 @@ app.include_router(groups.router)
 app.include_router(together.router)
 
 
-APP_VERSION = "1.9.1"
+APP_VERSION = "1.11.0"
 
 
 @app.get("/api/health")

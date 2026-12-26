@@ -547,6 +547,37 @@ CREATE TABLE IF NOT EXISTS together_results (
   finished_at INTEGER,
   PRIMARY KEY (session_id, user_id)
 );
+
+-- Quiz questions: my starred ones, and problems people report (the "To fix" list, like card_reports).
+CREATE TABLE IF NOT EXISTS question_flags (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  question_id INTEGER NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
+  created_at INTEGER,
+  PRIMARY KEY (user_id, question_id)
+);
+CREATE TABLE IF NOT EXISTS question_reports (
+  id INTEGER PRIMARY KEY,
+  question_id INTEGER NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
+  user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  kind TEXT NOT NULL DEFAULT 'report',
+  reason TEXT NOT NULL DEFAULT 'other',
+  note TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'open',
+  created_at INTEGER,
+  resolved_by INTEGER,
+  resolved_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_qreports_q ON question_reports(question_id, status);
+CREATE INDEX IF NOT EXISTS idx_qreports_status ON question_reports(status, created_at);
+
+-- Categories for featured courses in Discover (Preclinical, Clinical…), named and ordered by admins and site editors.
+CREATE TABLE IF NOT EXISTS course_categories (
+  id INTEGER PRIMARY KEY,
+  name_id TEXT NOT NULL,
+  name_en TEXT NOT NULL,
+  position INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER
+);
 """
 
 
@@ -666,6 +697,7 @@ def init_db():
             ("messages", "kind", "TEXT NOT NULL DEFAULT 'text'"),  # text | system | together (a "Do together" card)
             ("messages", "together_id", "INTEGER"),
             ("messages", "meta", "TEXT"),  # system messages: {"event": ...}
+            ("courses", "category_id", "INTEGER"),  # featured courses: which Discover category (course_categories)
         ):
             if col not in _columns(con, table):
                 con.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")

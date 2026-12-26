@@ -139,9 +139,11 @@ def discover(q: str = "", user=Depends(get_current_user), con=Depends(get_db, sc
     manual = site_settings(con)["community_order"] == "manual"
     community = _fetch(con, user, "c.visibility='public'" + search, {"q": like},
                        "c.position, c.id" if manual else "members_count DESC, c.updated_at DESC")
+    from .admin import categories
     return {"featured": [_view(con, user, r, active) for r in featured],
             "community": [_view(con, user, r, active) for r in community],
-            "community_order": "manual" if manual else "popular"}
+            "community_order": "manual" if manual else "popular",
+            "categories": [{k: g[k] for k in ("id", "name_id", "name_en")} for g in categories(con)]}
 
 
 @router.post("/courses")
