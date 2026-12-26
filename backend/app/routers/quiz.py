@@ -8,7 +8,7 @@ from pydantic import BaseModel
 
 from ..common import card_plain, get_current_user, loads, next_position, parse_skdi, skdi_place, skdi_sorted, user_settings
 from ..db import get_db, now, rows_to_list
-from ..perms import can_edit, get_course, require_edit, require_view
+from ..perms import can_edit, get_course, require_edit, require_view, set_is_free, topic_is_free, view_or_free
 
 router = APIRouter(prefix="/api")
 KEYS = "ABCDE"
@@ -64,17 +64,19 @@ def _question_out(q, with_answer: bool) -> dict:
     return d
 
 
-def _links(con, q):
+def _links(con, q, previewing=False):
+    """Linked cards and notes under an answer. Someone previewing the course only sees links to free items."""
+    from ..perms import row_is_free
     cards = []
     for cid in loads(q["card_ids"], []):
         c = con.execute("SELECT k.*, t.name AS topic_name FROM cards k JOIN topics t ON t.id=k.topic_id WHERE k.id=?", (cid,)).fetchone()
-        if c:
+        if c and (not previewing or topic_is_free(con, c["topic_id"])):
             front, _ = card_plain(c)
             cards.append({"id": c["id"], "front": front[:160], "topic_id": c["topic_id"], "topic_name": c["topic_name"]})
     notes = []
     for nid in loads(q["note_ids"], []):
-        n = con.execute("SELECT id, title, kind FROM notes WHERE id=?", (nid,)).fetchone()
-        if n:
+        n = con.execute("SELECT id, title, kind, topic_id, system_id, private_to FROM notes WHERE id=?", (nid,)).fetchone()
+        if n and n["private_to"] is None and (not previewing or row_is_free(con, n)):
             notes.append({"id": n["id"], "title": n["title"], "kind": n["kind"]})
     return {"cards": cards, "notes": notes}
 
@@ -161,8 +163,15 @@ def topic_quiz(con, user, course, system_id, path):
     return {"done": done, "sets": linked, "course_has_questions": any(d["total"] for d in sets)}
 
 
+def _open_set(con, user, s):
+    """(course, previewing): members, or someone previewing the course on a free quiz topic."""
+    return view_or_free(con, user, s["course_id"], set_is_free(s))
+
+
 def _require_open(con, user, s):
-    c = require_view(con, user, s["course_id"])
+    c, previewing = _open_set(con, user, s)
+    if previewing:  # free quiz topics are always open to previewers, in any order
+        return c
     sets, endless, editor = roadmap(con, user, c)
     if s["endless_only"]:  # a bank for endless mode: open once endless is
         if not (editor or endless["unlocked"]):
@@ -181,14 +190,26 @@ def course_quiz(course_id: int, user=Depends(get_current_user), con=Depends(get_
     c, preview = view_or_preview(con, user, course_id)
     if preview:
         # Locked course: topic names and how many questions, nothing to open.
+        # Quiz topics an editor made free can be played, with stars, like in a joined course.
         sets = []
-        for s in con.execute("SELECT * FROM quiz_sets WHERE course_id=? AND endless_only=0 ORDER BY position, id", (course_id,)).fetchall():
+        rows = con.execute("SELECT * FROM quiz_sets WHERE course_id=? AND endless_only=0 ORDER BY position, id", (course_id,)).fetchall()
+        best = _best(con, user["id"], [s["id"] for s in rows if s["free_preview"]])
+        for s in rows:
             total = con.execute("SELECT COUNT(*) FROM questions WHERE set_id=?", (s["id"],)).fetchone()[0]
-            sets.append({"id": s["id"], "name": s["name"], "icon": s["icon"], "skdi": s["skdi"], "total": total,
-                         "correct": 0, "answered": 0, "best_stars": None, "runs": 0, "locked": bool(total),
-                         "status": "locked" if total else "empty"})
+            d = {"id": s["id"], "name": s["name"], "icon": s["icon"], "skdi": s["skdi"], "total": total,
+                 "correct": 0, "answered": 0, "best_stars": None, "runs": 0, "locked": bool(total),
+                 "status": "locked" if total else "empty", "free": bool(s["free_preview"])}
+            if s["free_preview"] and total:
+                b = best.get(s["id"])
+                d.update(_set_stats(con, user["id"], s["id"]))
+                d.update(locked=False, best_stars=b["stars"] if b else None, runs=b["runs"] if b else 0,
+                         best_correct=b["correct"] if b else None, best_total=b["total"] if b else None,
+                         status="done" if b and b["stars"] >= 1 else "retry" if b else "new")
+            sets.append(d)
         total = sum(x["total"] for x in sets)
-        return {"can_edit": False, "preview": True, "sets": sets, "next_id": None, "endless": {"total": total, "unlocked": False}, "subtopics": []}
+        nxt = next((x["id"] for x in sets if x["free"] and x["status"] in ("new", "retry")), None)
+        return {"can_edit": False, "preview": True, "sets": sets, "next_id": nxt, "endless": {"total": total, "unlocked": False},
+                "subtopics": [], "free_sets": sum(1 for x in sets if x["free"] and x["total"])}
     sets, endless, editor = roadmap(con, user, c)
     nxt = next((s["id"] for s in sets if s["status"] in ("new", "retry")), None)
     return {"can_edit": editor, "sets": sets, "next_id": nxt, "endless": endless,
@@ -203,6 +224,7 @@ class SetIn(BaseModel):
     description: str | None = None
     system_id: int | None = None
     endless_only: bool | None = None
+    free_preview: bool | None = None  # playable by people previewing a code-only course
 
 
 @router.post("/quiz-sets")
@@ -211,11 +233,11 @@ def create_set(data: SetIn, user=Depends(get_current_user), con=Depends(get_db, 
     name = (data.name or "").strip()
     if not name:
         raise HTTPException(400, "name_required")
-    sid = con.execute("INSERT INTO quiz_sets(course_id, name, icon, skdi, description, system_id, position, created_at, endless_only) "
-                      "VALUES (?,?,?,?,?,?,?,?,?)",
+    sid = con.execute("INSERT INTO quiz_sets(course_id, name, icon, skdi, description, system_id, position, created_at, endless_only, free_preview) "
+                      "VALUES (?,?,?,?,?,?,?,?,?,?)",
                       (data.course_id, name[:120], (data.icon or "").strip()[:8], parse_skdi(data.skdi), data.description or "",
                        data.system_id or None, next_position(con, "quiz_sets", "course_id=?", (data.course_id,)), now(),
-                       1 if data.endless_only else 0)).lastrowid
+                       1 if data.endless_only else 0, 1 if data.free_preview else 0)).lastrowid
     if parse_skdi(data.skdi) and user_settings(user).get("skdi_first", True):
         skdi_place(con, "quiz_sets", "course_id=?", (data.course_id,), sid, unit_key=None)
     return {"id": sid}
@@ -235,6 +257,8 @@ def update_set(set_id: int, data: SetIn, user=Depends(get_current_user), con=Dep
         con.execute("UPDATE quiz_sets SET system_id=? WHERE id=?", (data.system_id or None, set_id))
     if data.endless_only is not None:
         con.execute("UPDATE quiz_sets SET endless_only=? WHERE id=?", (1 if data.endless_only else 0, set_id))
+    if data.free_preview is not None:
+        con.execute("UPDATE quiz_sets SET free_preview=? WHERE id=?", (1 if data.free_preview else 0, set_id))
     if data.skdi is not None and parse_skdi(data.skdi) != s["skdi"]:
         con.execute("UPDATE quiz_sets SET skdi=? WHERE id=?", (parse_skdi(data.skdi), set_id))
         if user_settings(user).get("skdi_first", True):
@@ -276,13 +300,14 @@ def sort_sets(course_id: int, user=Depends(get_current_user), con=Depends(get_db
 @router.get("/quiz-sets/{set_id}")
 def get_set(set_id: int, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     s = _set(con, set_id)
-    c = require_view(con, user, s["course_id"])
-    editor = can_edit(con, user, c, "quiz")
+    c, previewing = _open_set(con, user, s)
+    editor = can_edit(con, user, c, "quiz") and not previewing
     qs = con.execute("SELECT * FROM questions WHERE set_id=? ORDER BY position, id", (set_id,)).fetchall()
     last = _latest(con, user["id"], [q["id"] for q in qs])
     out = dict(s)
     out.update(_set_stats(con, user["id"], set_id))
     out["can_edit"] = editor
+    out["preview"] = previewing
     out["course"] = {"id": c["id"], "title": c["title"], "icon": c["icon"], "color": c["color"]}
     out["questions"] = [{**_question_out(q, editor), "last": last.get(q["id"])} for q in qs]
     return out
@@ -311,7 +336,7 @@ class AnswerIn(BaseModel):
 @router.post("/questions/{qid}/answer")
 def answer(qid: int, data: AnswerIn, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     q = _question(con, qid)
-    require_view(con, user, _set(con, q["set_id"])["course_id"])
+    _c, previewing = _open_set(con, user, _set(con, q["set_id"]))
     given = (data.given or "").strip()[:500]
     if q["type"] == "mcq":
         correct = given.upper() == q["answer"].upper()
@@ -330,14 +355,14 @@ def answer(qid: int, data: AnswerIn, user=Depends(get_current_user), con=Depends
                 (user["id"], qid, 1 if correct else 0, given, now(), run_id))
     return {"streak_event": streak_event_after_answer(con, user, had_today), "correct": correct, "answer": q["answer"] if q["type"] == "mcq" else "",
             "answers": loads(q["answer"], []) if q["type"] == "blank" else [],
-            "explanation": q["explanation"], "format": q["format"], "links": _links(con, q)}
+            "explanation": q["explanation"], "format": q["format"], "links": _links(con, q, previewing)}
 
 
 @router.post("/questions/{qid}/count-correct")
 def count_correct(qid: int, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     """Fill-in-the-blank: "my answer means the same" turns the latest attempt into a correct one."""
     q = _question(con, qid)
-    require_view(con, user, _set(con, q["set_id"])["course_id"])
+    _open_set(con, user, _set(con, q["set_id"]))
     row = con.execute("SELECT id FROM question_attempts WHERE user_id=? AND question_id=? ORDER BY answered_at DESC, id DESC LIMIT 1",
                       (user["id"], qid)).fetchone()
     if row:
@@ -489,7 +514,7 @@ def finish_run(run_id: int, user=Depends(get_current_user), con=Depends(get_db, 
     if not run:
         raise HTTPException(404, "not_found")
     s = _set(con, run["set_id"])
-    c = require_view(con, user, s["course_id"])
+    c, previewing = _open_set(con, user, s)
     before = _best(con, user["id"], [s["id"]]).get(s["id"])
     if run["finished_at"] is None:
         ids = loads(run["question_ids"], [])
@@ -503,6 +528,9 @@ def finish_run(run_id: int, user=Depends(get_current_user), con=Depends(get_db, 
         run = con.execute("SELECT * FROM quiz_runs WHERE id=?", (run_id,)).fetchone()
     after = _best(con, user["id"], [s["id"]]).get(s["id"])
     sets, endless, _editor = roadmap(con, user, c)
+    if previewing:  # previewers go on to the next free quiz topic; endless mode needs the course
+        sets = [{**d, "locked": False} for d in sets if d.get("free_preview")]
+        endless = {"unlocked": False}
     idx = next((i for i, d in enumerate(sets) if d["id"] == s["id"]), -1)
     nxt = next((d for d in sets[idx + 1:] if d["total"]), None) if idx >= 0 else None
     better = bool(after and (not before or (after["stars"], after["correct"] / max(1, after["total"]))

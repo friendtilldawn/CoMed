@@ -34,6 +34,7 @@ const TopicPage = lazy(() => import('./pages/TopicPage'))
 const People = named(pPeople, 'People')
 const Profile = named(pPeople, 'Profile')
 const Messages = lazy(() => import('./pages/Messages'))
+const TogetherPlay = lazy(() => import('./components/Together'))
 const FixPage = lazy(() => import('./pages/Fix'))
 const CardStudio = lazy(() => import('./pages/CardStudio'))
 const QuestionStudio = named(pQuiz, 'QuestionStudio')
@@ -59,6 +60,7 @@ function Gate() {
       <Route path="/cards/:cardId/edit" element={<S><CardStudio /></S>} />
       <Route path="/quiz/endless/:courseId" element={<S><HighlightProvider><QuizPractice /></HighlightProvider></S>} />
       <Route path="/quiz/:setId" element={<S><HighlightProvider><QuizPractice /></HighlightProvider></S>} />
+      <Route path="/together/:id" element={<S><TogetherPlay /></S>} />
       <Route path="/quiz/:setId/questions/new" element={<S><QuestionStudio /></S>} />
       <Route path="/questions/:qid/edit" element={<S><QuestionStudio /></S>} />
       <Route element={<Layout />}>
@@ -84,6 +86,7 @@ function Gate() {
         <Route path="people/:id" element={<S><Profile /></S>} />
         <Route path="messages" element={<S><Messages /></S>} />
         <Route path="messages/:id" element={<S><Messages /></S>} />
+        <Route path="messages/g/:gid" element={<S><Messages /></S>} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Route>
     </Routes>

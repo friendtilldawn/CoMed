@@ -2,6 +2,9 @@ import { useState } from 'react'
 import { Link, Navigate, useSearchParams } from 'react-router-dom'
 import { api } from '../api'
 import Icon from '../components/Icon'
+import SortableList from '../components/SortableList'
+import CourseOrder from '../components/CourseOrder'
+import SalesAdmin from '../components/SalesAdmin'
 import { ConfirmButton, Empty, ErrorBox, Field, Modal, Spinner, Tabs } from '../components/ui'
 import { useAuth, useLoad, useT, useToast } from '../context'
 import { DEFAULTS, TOKENS, themeVars } from '../theme'
@@ -34,6 +37,7 @@ export default function Admin() {
     { id: 'invites', label: t('adm_invites'), icon: 'ticket' },
     { id: 'bundles', label: t('packages'), icon: 'layers' },
     { id: 'courses', label: t('adm_courses'), icon: 'grid' },
+    { id: 'sales', label: t('adm_sales'), icon: 'ticket' },
     { id: 'themes', label: t('adm_themes'), icon: 'palette' },
     { id: 'site', label: t('adm_site'), icon: 'settings' },
   ]
@@ -49,6 +53,7 @@ export default function Admin() {
         {tab === 'invites' && <InvitesAdmin />}
         {tab === 'bundles' && <BundlesAdmin />}
         {tab === 'courses' && <CoursesAdmin />}
+        {tab === 'sales' && <SalesAdmin />}
         {tab === 'themes' && <ThemesAdmin />}
         {tab === 'site' && <SiteAdmin />}
       </div>
@@ -223,33 +228,18 @@ function CoursesAdmin() {
       toast(errorText(e), 'error')
     }
   }
-  const featuredIds = (courses.data || []).filter((c) => c.visibility === 'featured').map((c) => c.id)
-  const move = async (id, dir) => {
-    const ids = [...featuredIds]
-    const i = ids.indexOf(id)
-    const j = i + dir
-    if (i < 0 || j < 0 || j >= ids.length) return
-    ;[ids[i], ids[j]] = [ids[j], ids[i]]
-    courses.setData((all) => {
-      const byId = Object.fromEntries(all.map((c) => [c.id, c]))
-      return [...ids.map((x) => byId[x]), ...all.filter((c) => c.visibility !== 'featured')]
-    })
-    try {
-      await api.put('/api/admin/featured-order', { ids })
-    } catch (e) {
-      toast(errorText(e), 'error')
-      courses.reload()
-    }
-  }
+  const [arranging, setArranging] = useState(false)
   if (courses.loading && !courses.data) return <Spinner />
+  if (arranging) return <CourseOrder onDone={() => { setArranging(false); courses.reload() }} />
   const list = (courses.data || []).filter((c) => !filter || c.visibility === filter)
   return (
     <div className="stack">
       <div className="section-actions">
         <Link className="btn btn-primary" to="/import"><Icon name="upload" size={18} /> {t('adm_new_course_apkg')}</Link>
         <Link className="btn btn-ghost" to="/discover"><Icon name="compass" size={18} /> {t('nav_discover')}</Link>
+        <button className="btn btn-ghost" onClick={() => setArranging(true)}><Icon name="grip" size={18} /> {t('adm_arrange_discover')}</button>
       </div>
-      <p className="small muted">{t('adm_courses_hint')} {t('adm_featured_order_hint')}</p>
+      <p className="small muted">{t('adm_courses_hint')}</p>
       <div className="chip-row">
         {['', 'featured', 'public', 'private'].map((v) => (
           <button key={v} className={`chip ${filter === v ? 'chip-active' : ''}`} onClick={() => setFilter(v)}>{v ? t('vis_' + v) : t('all')}</button>
@@ -259,12 +249,6 @@ function CoursesAdmin() {
         <ul className="admin-courses">
           {list.map((c) => (
             <li key={c.id}>
-              {c.visibility === 'featured' && (
-                <span className="order-btns">
-                  <button className="icon-btn" disabled={featuredIds[0] === c.id} onClick={() => move(c.id, -1)} aria-label={t('move_up')} title={t('move_up')}><Icon name="up" size={16} /></button>
-                  <button className="icon-btn" disabled={featuredIds[featuredIds.length - 1] === c.id} onClick={() => move(c.id, 1)} aria-label={t('move_down')} title={t('move_down')}><Icon name="down" size={16} /></button>
-                </span>
-              )}
               <span className="course-icon small-icon">{c.icon}</span>
               <div className="admin-course-body">
                 <Link to={`/courses/${c.id}`}><b>{c.title}</b></Link>
@@ -507,10 +491,9 @@ function RoleTags() {
     }
   }
   const tags = list.data || []
-  const move = (i, d) => {
-    const keys = tags.map((x) => x.key)
-    ;[keys[i], keys[i + d]] = [keys[i + d], keys[i]]
-    call(() => api.put('/api/admin/stage-tags/order', { keys }))
+  const reorder = (l) => {
+    list.setData(l)
+    call(() => api.put('/api/admin/stage-tags/order', { keys: l.map((x) => x.key) }))
   }
   const add = async (e) => {
     e.preventDefault()
@@ -521,13 +504,9 @@ function RoleTags() {
       <h2 className="section-title">{t('role_tags')}</h2>
       <p className="small muted">{t('role_tags_hint')}</p>
       {list.loading && !list.data ? <Spinner /> : (
-        <ul className="role-tag-list">
-          {tags.map((x, i) => (
-            <li key={x.key}>
-              <span className="order-btns">
-                <button className="icon-btn" disabled={i === 0} onClick={() => move(i, -1)} aria-label={t('move_up')} title={t('move_up')}><Icon name="up" size={16} /></button>
-                <button className="icon-btn" disabled={i === tags.length - 1} onClick={() => move(i, 1)} aria-label={t('move_down')} title={t('move_down')}><Icon name="down" size={16} /></button>
-              </span>
+        <SortableList items={tags} getKey={(x) => x.key} onReorder={reorder} className="role-tag-list" label={t('role_tags')}
+          renderItem={(x) => (
+            <>
               <div className="role-tag-fields">
                 <label><span className="small muted">Indonesia</span>
                   <input key={`${x.key}-id-${x.name_id}`} defaultValue={x.name_id} maxLength={30}
@@ -542,9 +521,8 @@ function RoleTags() {
                 onConfirm={() => call(() => api.del(`/api/admin/stage-tags/${x.key}`), t('deleted'))}>
                 <Icon name="trash" size={18} />
               </ConfirmButton>
-            </li>
-          ))}
-        </ul>
+            </>
+          )} />
       )}
       <form className="role-tag-add" onSubmit={add}>
         <div className="role-tag-fields">
@@ -762,13 +740,13 @@ function BundlesAdmin() {
       toast(errorText(e), 'error')
     }
   }
-  const move = async (b, dir) => {
-    const arr = [...list.data]
-    const i = arr.findIndex((x) => x.id === b.id)
-    const j = i + dir
-    if (j < 0 || j >= arr.length) return
-    ;[arr[i], arr[j]] = [arr[j], arr[i]]
-    await Promise.all(arr.map((x, pos) => api.patch(`/api/bundles/${x.id}`, { position: pos })))
+  const reorder = async (arr) => {
+    list.setData(arr)
+    try {
+      await Promise.all(arr.map((x, pos) => (x.position !== pos ? api.patch(`/api/bundles/${x.id}`, { position: pos }) : null)))
+    } catch (e) {
+      toast(errorText(e), 'error')
+    }
     list.reload()
   }
   return (
@@ -776,25 +754,22 @@ function BundlesAdmin() {
       <p className="small muted">{t('packages_admin_hint')}</p>
       <div><button className="btn btn-primary" onClick={() => setEdit({})}><Icon name="plus" size={18} /> {t('new_package')}</button></div>
       {list.loading && !list.data ? <Spinner /> : !list.data?.length ? <Empty icon="layers" title={t('no_packages_yet')} /> : (
-        <ul className="bundle-admin-list">
-          {list.data.map((b, i) => (
-            <li key={b.id} className="panel">
+        <SortableList items={list.data} onReorder={reorder} className="bundle-admin-list" itemClassName="panel" label={t('packages')}
+          renderItem={(b) => (
+            <>
               <span className="bundle-icon">{b.icon}</span>
               <div className="bundle-admin-main">
                 <b>{b.title}</b>
                 <span className="small muted">{b.courses.map((c) => `${c.icon} ${c.title}`).join('  ·  ') || t('no_courses_in_package')}</span>
               </div>
               <div className="row-actions nowrap">
-                <button className="icon-btn" disabled={i === 0} onClick={() => move(b, -1)} aria-label={t('move_up')}><Icon name="up" size={18} /></button>
-                <button className="icon-btn" disabled={i === list.data.length - 1} onClick={() => move(b, 1)} aria-label={t('move_down')}><Icon name="down" size={18} /></button>
                 <button className="btn btn-ghost btn-small" onClick={() => setEdit(b)}><Icon name="edit" size={16} /> {t('edit')}</button>
                 <ConfirmButton className="btn btn-ghost btn-small btn-danger" confirmText={t('confirm_delete')} onConfirm={() => remove(b)}>
                   <Icon name="trash" size={16} />
                 </ConfirmButton>
               </div>
-            </li>
-          ))}
-        </ul>
+            </>
+          )} />
       )}
       {edit && <BundleForm bundle={edit} courses={courses.data || []} onClose={() => setEdit(null)} onSaved={() => { setEdit(null); list.reload() }} />}
     </div>

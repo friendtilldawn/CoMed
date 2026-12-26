@@ -56,6 +56,7 @@ CREATE TABLE IF NOT EXISTS course_members (
   course_id INTEGER NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
   joined_at INTEGER,
   share_progress INTEGER NOT NULL DEFAULT 1,
+  position INTEGER,                     -- the person's own order in Discover → Joined (NULL = not arranged)
   PRIMARY KEY (user_id, course_id)
 );
 CREATE INDEX IF NOT EXISTS idx_members_course ON course_members(course_id);
@@ -81,7 +82,8 @@ CREATE TABLE IF NOT EXISTS systems (
   color TEXT DEFAULT '#0F6E6A',
   position INTEGER NOT NULL DEFAULT 0,
   description TEXT DEFAULT '',
-  created_at INTEGER
+  created_at INTEGER,
+  free_preview INTEGER NOT NULL DEFAULT 0   -- 1 = open to people previewing a code-only course
 );
 
 CREATE TABLE IF NOT EXISTS topics (
@@ -93,7 +95,8 @@ CREATE TABLE IF NOT EXISTS topics (
   kind TEXT NOT NULL DEFAULT 'disease',
   position INTEGER NOT NULL DEFAULT 0,
   description TEXT DEFAULT '',
-  created_at INTEGER
+  created_at INTEGER,
+  free_preview INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_topics_system ON topics(system_id, position);
 
@@ -166,7 +169,8 @@ CREATE TABLE IF NOT EXISTS quiz_sets (
   position INTEGER NOT NULL DEFAULT 0,
   ext_id TEXT,
   created_at INTEGER,
-  endless_only INTEGER NOT NULL DEFAULT 0   -- 1 = question bank used only in endless mode (not on the quiz map)
+  endless_only INTEGER NOT NULL DEFAULT 0,  -- 1 = question bank used only in endless mode (not on the quiz map)
+  free_preview INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_quiz_sets_course ON quiz_sets(course_id, position);
 CREATE TABLE IF NOT EXISTS questions (
@@ -474,6 +478,75 @@ CREATE VIRTUAL TABLE IF NOT EXISTS search_index USING fts5(
   kind UNINDEXED, ref_id UNINDEXED, title, body,
   tokenize = 'unicode61 remove_diacritics 2'
 );
+
+-- group chats (direct messages stay in `messages`)
+CREATE TABLE IF NOT EXISTS chat_groups (
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  icon TEXT NOT NULL DEFAULT '👥',
+  owner_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at INTEGER,
+  last_message_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS chat_group_members (
+  group_id INTEGER NOT NULL REFERENCES chat_groups(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  joined_at INTEGER,
+  last_read_id INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (group_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_group_members_user ON chat_group_members(user_id);
+CREATE TABLE IF NOT EXISTS group_messages (
+  id INTEGER PRIMARY KEY,
+  group_id INTEGER NOT NULL REFERENCES chat_groups(id) ON DELETE CASCADE,
+  sender_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  kind TEXT NOT NULL DEFAULT 'text',   -- text | system | together
+  body TEXT NOT NULL DEFAULT '',
+  image TEXT,
+  together_id INTEGER,
+  meta TEXT,                           -- system messages: {"event": ..., ...}, worded by the app in each reader's language
+  created_at INTEGER,
+  deleted INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_group_messages ON group_messages(group_id, id);
+
+-- "Do together": the same questions or cards for everyone in a chat; finishing it on consecutive days builds a chat streak
+CREATE TABLE IF NOT EXISTS together_sessions (
+  id INTEGER PRIMARY KEY,
+  chat_key TEXT NOT NULL,              -- 'g:<group id>' or 'u:<lower user id>:<higher user id>'
+  group_id INTEGER REFERENCES chat_groups(id) ON DELETE CASCADE,
+  starter_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  kind TEXT NOT NULL,                  -- quiz | cards
+  course_id INTEGER REFERENCES courses(id) ON DELETE CASCADE,
+  set_id INTEGER, topic_id INTEGER, system_id INTEGER,
+  title TEXT NOT NULL DEFAULT '',
+  icon TEXT NOT NULL DEFAULT '',
+  item_ids TEXT NOT NULL DEFAULT '[]', -- the fixed question or card ids, in order
+  participants TEXT NOT NULL DEFAULT '[]',  -- who was in the chat when it started; all of them must finish
+  status TEXT NOT NULL DEFAULT 'active',    -- active | done | cancelled
+  done_day TEXT,                       -- study day it was completed (starter's time zone), for the streak
+  created_at INTEGER,
+  ended_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_together_chat ON together_sessions(chat_key, status);
+CREATE TABLE IF NOT EXISTS together_answers (
+  session_id INTEGER NOT NULL REFERENCES together_sessions(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  item_id INTEGER NOT NULL,
+  correct INTEGER NOT NULL DEFAULT 0,
+  given TEXT NOT NULL DEFAULT '',
+  answered_at INTEGER,
+  PRIMARY KEY (session_id, user_id, item_id)
+);
+CREATE TABLE IF NOT EXISTS together_results (
+  session_id INTEGER NOT NULL REFERENCES together_sessions(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  correct INTEGER NOT NULL DEFAULT 0,
+  total INTEGER NOT NULL DEFAULT 0,
+  seconds INTEGER,
+  finished_at INTEGER,
+  PRIMARY KEY (session_id, user_id)
+);
 """
 
 
@@ -586,6 +659,13 @@ def init_db():
             ("courses", "buy_label", "TEXT"),
             ("courses", "sales_pitch", "TEXT"),  # Markdown "what's inside" shown to people previewing
             ("quiz_sets", "endless_only", "INTEGER NOT NULL DEFAULT 0"),  # question bank for endless mode only
+            ("course_members", "position", "INTEGER"),  # the person's own order of joined courses (NULL = not arranged)
+            ("systems", "free_preview", "INTEGER NOT NULL DEFAULT 0"),  # 1 = previewers of a code-only course may open it
+            ("topics", "free_preview", "INTEGER NOT NULL DEFAULT 0"),
+            ("quiz_sets", "free_preview", "INTEGER NOT NULL DEFAULT 0"),
+            ("messages", "kind", "TEXT NOT NULL DEFAULT 'text'"),  # text | system | together (a "Do together" card)
+            ("messages", "together_id", "INTEGER"),
+            ("messages", "meta", "TEXT"),  # system messages: {"event": ...}
         ):
             if col not in _columns(con, table):
                 con.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")

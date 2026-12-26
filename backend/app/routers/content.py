@@ -18,7 +18,7 @@ from ..common import (
 from ..db import FILES_DIR, MEDIA_DIR, get_db, now, row_to_dict, rows_to_list
 from ..perms import (
     can_edit, course_of_row, perms_dict, course_of_system, course_of_topic, edit_system, edit_topic, joined_ids, require_edit,
-    require_view, view_or_preview, view_system, view_topic,
+    require_view, view_or_preview, view_system, view_topic, free_topic_ids, row_is_free, view_system_free, view_topic_free,
 )
 from ..progress import ZERO, next_topic, system_path, system_stats, topic_stats
 
@@ -44,6 +44,7 @@ class SystemIn(BaseModel):
     icon: str | None = None
     color: str | None = None
     description: str | None = None
+    free_preview: bool | None = None  # open to people previewing a code-only course
 
 
 class ReorderIn(BaseModel):
@@ -51,10 +52,16 @@ class ReorderIn(BaseModel):
 
 
 def active_course_id(con, user):
-    """The user's active course if they're still a member, else their first joined course."""
+    """The current course. With a focus it follows the focus: the chosen one if it's in the focus, else the first
+    focused course. Without a focus: the one picked in the course switcher, else the first joined course.
+    (Opening a course page never changes it: people may only be previewing.)"""
     from ..common import user_settings
+    from .study import focus_ids
     joined = joined_ids(con, user)
     active = user_settings(user).get("active_course_id")
+    fids = [c for c in focus_ids(user) if c in joined]
+    if fids:
+        return active if active in fids else fids[0]
     if active in joined:
         return active
     row = con.execute(
@@ -88,10 +95,12 @@ def list_systems(course_id: int | None = None, all: bool = False, user=Depends(g
             (user["id"],),
         )
     }
+    free = {r[0]: r[1] for r in con.execute("SELECT system_id, COUNT(*) FROM topics WHERE free_preview=1 GROUP BY system_id")}
     for s in systems:
         s["stats"] = stats.get(s["id"], dict(ZERO))
         s["topic_count"] = topic_counts.get(s["id"], 0)
         s["topics_completed"] = done.get(s["id"], 0)
+        s["free_topics"] = s["topic_count"] if s.get("free_preview") else free.get(s["id"], 0)
     return systems
 
 
@@ -103,24 +112,37 @@ def create_system(data: SystemIn, user=Depends(get_current_user), con=Depends(ge
         raise HTTPException(400, "course_required")
     require_edit(con, user, data.course_id)
     cur = con.execute(
-        "INSERT INTO systems(course_id, name, name_en, icon, color, description, position, created_at) VALUES (?,?,?,?,?,?,?,?)",
+        "INSERT INTO systems(course_id, name, name_en, icon, color, description, position, created_at, free_preview) VALUES (?,?,?,?,?,?,?,?,?)",
         (data.course_id, data.name.strip(), (data.name_en or "").strip(), data.icon or "📘", data.color or "#0F6E6A",
-         data.description or "", next_position(con, "systems", "course_id=?", (data.course_id,)), now()),
+         data.description or "", next_position(con, "systems", "course_id=?", (data.course_id,)), now(), int(bool(data.free_preview))),
     )
     return {"id": cur.lastrowid}
+
+
+def _course_brief(course) -> dict:
+    """The course as topic and subtopic pages need it (including what the preview banner offers)."""
+    return {"id": course["id"], "title": course["title"], "icon": course["icon"], "visibility": course["visibility"],
+            "join_policy": course["join_policy"] or "open", "price_text": course["price_text"] or "",
+            "buy_url": course["buy_url"] or "", "buy_label": course["buy_label"] or ""}
 
 
 @router.get("/api/systems/{system_id}")
 def get_system(system_id: int, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     course, preview = view_or_preview(con, user, course_of_system(con, system_id))
     s = dict(_get(con, "systems", system_id))
-    s["course"] = {"id": course["id"], "title": course["title"], "icon": course["icon"], "visibility": course["visibility"],
-                   "join_policy": course["join_policy"] or "open"}
+    s["course"] = _course_brief(course)
+    if preview and s["free_preview"]:
+        return _free_system(con, user, course, s)
     if preview:
         # Locked course: the roadmap's shape (subtopic names, levels, card counts) and how much material there is.
+        # Subtopics an editor marked free open like in a joined course.
         path = system_path(con, user, system_id)
+        free = free_topic_ids(con, system_id)
         keep = ("id", "name", "name_en", "icon", "skdi", "unit", "kind", "position", "stats")
-        s["topics"] = [{k: t[k] for k in keep if k in t} | {"status": "locked", "peers": []} for t in path]
+        s["topics"] = [{k: t[k] for k in keep if k in t} | {"status": "locked", "peers": []} if t["id"] not in free else
+                       {**t, "status": "available" if t["status"] == "locked" else t["status"], "unlocked": True, "free": True, "peers": []}
+                       for t in path]
+        s["free_topics"] = len(free)
         s["preview"] = True
         s["perms"] = {p: False for p in perms_dict(con, user, course)}
         s["can_edit"] = False
@@ -157,6 +179,38 @@ def get_system(system_id: int, user=Depends(get_current_user), con=Depends(get_d
     return s
 
 
+def _free_system(con, user, course, s):
+    """A free topic seen by someone previewing the course: its roadmap and its own materials, as a member sees them,
+    without anything that needs membership (editing, friends on the path, the course's quiz)."""
+    system_id = s["id"]
+    path = system_path(con, user, system_id)
+    for t in path:
+        t["peers"] = []
+        t["free"] = True
+    s["topics"] = path
+    s["preview"] = True
+    s["free"] = True
+    s["free_topics"] = len(path)
+    s["perms"] = {p: False for p in perms_dict(con, user, course)}
+    s["can_edit"] = False
+    s["notes"] = rows_to_list(con.execute(
+        "SELECT id, kind, title, updated_at, LENGTH(body) AS length, file_orig, private_to FROM notes "
+        "WHERE system_id=? AND topic_id IS NULL AND private_to IS NULL ORDER BY CASE kind WHEN 'summary' THEN 0 ELSE 1 END, id", (system_id,)))
+    s["resources"] = rows_to_list(con.execute(
+        "SELECT * FROM resources WHERE system_id=? AND topic_id IS NULL AND private_to IS NULL ORDER BY position, id", (system_id,)))
+    s["videos"] = rows_to_list(con.execute(
+        "SELECT * FROM videos WHERE system_id=? AND topic_id IS NULL AND private_to IS NULL ORDER BY position, id", (system_id,)))
+    agg = dict(ZERO)
+    for t in path:
+        for k in agg:
+            agg[k] += t["stats"][k]
+    s["stats"] = agg
+    nt = next_topic(path)
+    s["next_topic_id"] = nt["id"] if nt else None
+    s["quiz"] = None
+    return s
+
+
 @router.patch("/api/systems/{system_id}")
 def update_system(system_id: int, data: SystemIn, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     edit_system(con, user, system_id)
@@ -164,6 +218,8 @@ def update_system(system_id: int, data: SystemIn, user=Depends(get_current_user)
         v = getattr(data, field)
         if v is not None:
             con.execute(f"UPDATE systems SET {field}=? WHERE id=?", (v.strip() if field != "description" else v, system_id))
+    if data.free_preview is not None:
+        con.execute("UPDATE systems SET free_preview=? WHERE id=?", (int(data.free_preview), system_id))
     return {"ok": True}
 
 
@@ -216,6 +272,7 @@ class TopicIn(BaseModel):
     kind: str | None = None
     skdi: str | None = None  # '' clears it
     description: str | None = None
+    free_preview: bool | None = None
 
 
 def _index_topic(con, topic_id):
@@ -231,9 +288,10 @@ def create_topic(data: TopicIn, user=Depends(get_current_user), con=Depends(get_
     edit_system(con, user, data.system_id)
     kind = data.kind if data.kind in ("disease", "physiology", "skill", "general") else "disease"
     cur = con.execute(
-        "INSERT INTO topics(system_id, name, name_en, unit, kind, description, position, created_at, skdi) VALUES (?,?,?,?,?,?,?,?,?)",
+        "INSERT INTO topics(system_id, name, name_en, unit, kind, description, position, created_at, skdi, free_preview) VALUES (?,?,?,?,?,?,?,?,?,?)",
         (data.system_id, data.name.strip(), (data.name_en or "").strip(), (data.unit or "").strip(), kind,
-         data.description or "", next_position(con, "topics", "system_id=?", (data.system_id,)), now(), parse_skdi(data.skdi)),
+         data.description or "", next_position(con, "topics", "system_id=?", (data.system_id,)), now(), parse_skdi(data.skdi),
+         int(bool(data.free_preview))),
     )
     if parse_skdi(data.skdi) and user_settings(user).get("skdi_first", True):
         skdi_place(con, "topics", "system_id=?", (data.system_id,), cur.lastrowid)
@@ -243,23 +301,31 @@ def create_topic(data: TopicIn, user=Depends(get_current_user), con=Depends(get_
 
 @router.get("/api/topics/{topic_id}")
 def get_topic(topic_id: int, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
-    course = view_topic(con, user, topic_id)
+    course, previewing = view_topic_free(con, user, topic_id)
     t = _get(con, "topics", topic_id)
     system = row_to_dict(con.execute("SELECT id, name, name_en, icon, color FROM systems WHERE id=?", (t["system_id"],)).fetchone())
     path = system_path(con, user, t["system_id"])
+    if previewing:  # previewers move between the free subtopics only
+        free = free_topic_ids(con, t["system_id"])
+        path = [p for p in path if p["id"] in free]
     idx = next((i for i, p in enumerate(path) if p["id"] == topic_id), None)
     d = dict(path[idx]) if idx is not None else dict(t)
     d["system"] = system
-    d["course"] = {"id": course["id"], "title": course["title"], "icon": course["icon"]}
-    d["perms"] = perms_dict(con, user, course)
+    d["course"] = _course_brief(course)
+    d["perms"] = {p: False for p in perms_dict(con, user, course)} if previewing else perms_dict(con, user, course)
     d["can_edit"] = d["perms"]["cards"]
     d["prev_id"] = path[idx - 1]["id"] if idx else None
     d["next_id"] = path[idx + 1]["id"] if idx is not None and idx + 1 < len(path) else None
+    if previewing:
+        d.update(preview=True, free=True, unlocked=True)
+        if d.get("status") == "locked":
+            d["status"] = "available"
+    mine = None if previewing else user["id"]  # previewers see shared items only
     d["notes"] = rows_to_list(con.execute(
         "SELECT id, kind, title, updated_at, LENGTH(body) AS length, file_orig, private_to FROM notes WHERE topic_id=? AND (private_to IS NULL OR private_to=?) "
-        "ORDER BY CASE kind WHEN 'summary' THEN 0 ELSE 1 END, id", (topic_id, user["id"])))
-    d["resources"] = rows_to_list(con.execute("SELECT * FROM resources WHERE topic_id=? AND (private_to IS NULL OR private_to=?) ORDER BY position, id", (topic_id, user["id"])))
-    d["videos"] = rows_to_list(con.execute("SELECT * FROM videos WHERE topic_id=? AND (private_to IS NULL OR private_to=?) ORDER BY position, id", (topic_id, user["id"])))
+        "ORDER BY CASE kind WHEN 'summary' THEN 0 ELSE 1 END, id", (topic_id, mine)))
+    d["resources"] = rows_to_list(con.execute("SELECT * FROM resources WHERE topic_id=? AND (private_to IS NULL OR private_to=?) ORDER BY position, id", (topic_id, mine)))
+    d["videos"] = rows_to_list(con.execute("SELECT * FROM videos WHERE topic_id=? AND (private_to IS NULL OR private_to=?) ORDER BY position, id", (topic_id, mine)))
     d["categories"] = {
         r["category"]: {"total": r["total"], "new": r["new"]}
         for r in con.execute(
@@ -284,6 +350,8 @@ def update_topic(topic_id: int, data: TopicIn, user=Depends(get_current_user), c
             con.execute(f"UPDATE topics SET {field}=? WHERE id=?", (v.strip() if field != "description" else v, topic_id))
     if data.kind in ("disease", "physiology", "skill", "general"):
         con.execute("UPDATE topics SET kind=? WHERE id=?", (data.kind, topic_id))
+    if data.free_preview is not None:
+        con.execute("UPDATE topics SET free_preview=? WHERE id=?", (int(data.free_preview), topic_id))
     if data.skdi is not None:
         old = con.execute("SELECT skdi, system_id FROM topics WHERE id=?", (topic_id,)).fetchone()
         con.execute("UPDATE topics SET skdi=? WHERE id=?", (parse_skdi(data.skdi), topic_id))
@@ -340,21 +408,21 @@ def _user_topic_set(con, user_id, topic_id, column, value):
 
 @router.post("/api/topics/{topic_id}/complete")
 def mark_complete(topic_id: int, data: FlagIn, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
-    view_topic(con, user, topic_id)
+    view_topic_free(con, user, topic_id)
     _user_topic_set(con, user["id"], topic_id, "completed_at", now() if data.value else None)
     return {"ok": True}
 
 
 @router.post("/api/topics/{topic_id}/unlock")
 def unlock_topic(topic_id: int, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
-    view_topic(con, user, topic_id)
+    view_topic_free(con, user, topic_id)
     _user_topic_set(con, user["id"], topic_id, "unlocked", 1)
     return {"ok": True}
 
 
 @router.post("/api/topics/{topic_id}/notes-read")
 def notes_read(topic_id: int, data: FlagIn, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
-    view_topic(con, user, topic_id)
+    view_topic_free(con, user, topic_id)
     _user_topic_set(con, user["id"], topic_id, "notes_read_at", now() if data.value else None)
     return {"ok": True}
 
@@ -422,7 +490,10 @@ def _private_scope(con, user, course_id, system_id, topic_id):
 def _item(con, user, table, row_id, perm, write=False):
     """Shared items: open = can view the course, change = has `perm`. Personal items: their owner only."""
     row = _get(con, table, row_id)
-    course = require_view(con, user, course_of_row(con, table, row_id))
+    from ..perms import view_or_free
+    course, previewing = view_or_free(con, user, course_of_row(con, table, row_id), not write and row_is_free(con, row))
+    if previewing:
+        return course, row
     if row["private_to"] is not None:
         if row["private_to"] != user["id"]:
             raise HTTPException(404, "not_found")

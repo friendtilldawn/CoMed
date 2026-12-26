@@ -216,3 +216,78 @@ def enroll(con, user_id, course_id, share=True):
     from .db import now
     con.execute("INSERT OR IGNORE INTO course_members(user_id, course_id, joined_at, share_progress) VALUES (?,?,?,?)",
                 (user_id, course_id, now(), int(bool(share))))
+
+
+# ---- free preview: items an editor opened to everyone previewing a code-only (or closed) course
+# A free topic (systems.free_preview) opens all its subtopics and its own notes, guidelines and videos.
+# A free subtopic (topics.free_preview) opens its cards (Learn, Review) and the items attached to it.
+# A free quiz topic (quiz_sets.free_preview) can be played. Course-wide items are never free.
+def system_is_free(con, system_id) -> bool:
+    r = con.execute("SELECT free_preview FROM systems WHERE id=?", (system_id,)).fetchone()
+    return bool(r and r[0])
+
+
+def topic_is_free(con, topic_id) -> bool:
+    r = con.execute("SELECT t.free_preview, s.free_preview FROM topics t JOIN systems s ON s.id=t.system_id WHERE t.id=?",
+                    (topic_id,)).fetchone()
+    return bool(r and (r[0] or r[1]))
+
+
+def free_topic_ids(con, system_id) -> set:
+    """Subtopics of a topic that previewers may open."""
+    return {r[0] for r in con.execute(
+        "SELECT t.id FROM topics t JOIN systems s ON s.id=t.system_id WHERE t.system_id=? AND (t.free_preview=1 OR s.free_preview=1)",
+        (system_id,))}
+
+
+def row_is_free(con, row) -> bool:
+    """A shared note / guideline / video: free when its subtopic is free, or (on a topic itself) when the topic is."""
+    if _get(row, "private_to") is not None:
+        return False
+    if _get(row, "topic_id"):
+        return topic_is_free(con, row["topic_id"])
+    if _get(row, "system_id"):
+        return system_is_free(con, row["system_id"])
+    return False
+
+
+def set_is_free(set_row) -> bool:
+    return bool(_get(set_row, "free_preview")) and not _get(set_row, "endless_only")
+
+
+def view_or_free(con, user, course_id, free: bool):
+    """(course, previewing): full access, or a previewer opening something marked free. Anything else: 404."""
+    c = get_course(con, course_id)
+    if can_view(con, user, c):
+        return c, False
+    if free and can_preview(con, user, c):
+        return c, True
+    raise HTTPException(404, "not_found")
+
+
+def view_topic_free(con, user, topic_id):
+    cid = course_of_topic(con, topic_id)
+    c = get_course(con, cid)
+    if can_view(con, user, c):
+        return c, False
+    if can_preview(con, user, c) and topic_is_free(con, topic_id):
+        return c, True
+    raise HTTPException(404, "not_found")
+
+
+def view_system_free(con, user, system_id, whole=False):
+    """Previewers get in when the topic is free, or (whole=False) when at least one of its subtopics is."""
+    cid = course_of_system(con, system_id)
+    c = get_course(con, cid)
+    if can_view(con, user, c):
+        return c, False
+    if can_preview(con, user, c) and (system_is_free(con, system_id) or (not whole and free_topic_ids(con, system_id))):
+        return c, True
+    raise HTTPException(404, "not_found")
+
+
+def view_card_free(con, user, card_id):
+    r = con.execute("SELECT topic_id FROM cards WHERE id=?", (card_id,)).fetchone()
+    if not r:
+        raise HTTPException(404, "not_found")
+    return view_topic_free(con, user, r[0])

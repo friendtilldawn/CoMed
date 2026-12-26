@@ -64,7 +64,7 @@ Members' private notes stayed hidden from the course owner and from admins.
   `docker-publish.yml` is left, building for amd64 (TrueNAS); add `linux/arm64` there if ever needed.
 - **Start-up**: the entrypoint now only fixes files under `/data` whose owner is wrong, instead of re-owning every
   file on each start.
-- **Version**: `/api/health` reports the running version (`1.7.1`), handy to confirm TrueNAS pulled the new image.
+- **Version**: `/api/health` reports the running version (`1.9.0`), handy to confirm TrueNAS pulled the new image.
 - **Behind a reverse proxy**: uvicorn trusts `X-Forwarded-*` from any address (`--forwarded-allow-ips="*"`), which
   is right when only the proxy can reach the container. If the container port is also open on the LAN, someone there
   could fake their address for the per-address limits (the per-account limits still hold).

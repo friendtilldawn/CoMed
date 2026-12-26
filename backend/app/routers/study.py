@@ -16,7 +16,7 @@ from ..common import (
 )
 from ..db import get_db, loads, now, row_to_dict, rows_to_list
 from ..progress import ZERO, next_topic, system_path, system_stats, topic_stats
-from ..perms import course_of_card, enroll, is_member, require_view, view_system, view_topic
+from ..perms import course_of_card, enroll, free_topic_ids, is_member, require_view, system_is_free, view_card_free, view_system, view_system_free, view_topic, view_topic_free
 from ..scheduler import LEECH_LAPSES, MATURE_STABILITY, apply_review, preview_intervals
 
 # card_progress rows that belong to courses the user has joined (correlated on card_progress.user_id)
@@ -42,7 +42,8 @@ def course_order(con, user, first_course=None) -> list[int]:
     the active course, then the rest."""
     from .content import active_course_id
     joined = [r[0] for r in con.execute(
-        "SELECT c.id FROM courses c JOIN course_members m ON m.course_id=c.id AND m.user_id=? ORDER BY c.position, c.id",
+        "SELECT c.id FROM courses c JOIN course_members m ON m.course_id=c.id AND m.user_id=? "
+        "ORDER BY m.position IS NULL, m.position, c.position, c.id",
         (user["id"],))]
     order = []
     for cid in [first_course, *focus_ids(user), active_course_id(con, user), *joined]:
@@ -146,10 +147,17 @@ def learn_queue(topic_id: int | None = None, system_id: int | None = None, cours
     size = max(1, min(50, size or int(settings["batch_size"])))
     physio_last = bool(settings.get("physiology_last", True))
 
+    only = None  # previewing a code-only course: just the free subtopics
     if topic_id:
-        _ensure_member(con, user, view_topic(con, user, topic_id))
+        course, previewing = view_topic_free(con, user, topic_id)
+        if not previewing:
+            _ensure_member(con, user, course)
     elif system_id:
-        _ensure_member(con, user, view_system(con, user, system_id))
+        course, previewing = view_system_free(con, user, system_id)
+        if not previewing:
+            _ensure_member(con, user, course)
+        elif not system_is_free(con, system_id):
+            only = free_topic_ids(con, system_id)
     if course_id and not topic_id and not system_id:
         _ensure_member(con, user, require_view(con, user, course_id))
         candidates = [r[0] for r in con.execute("SELECT id FROM systems WHERE course_id=? ORDER BY position, id", (course_id,))]
@@ -183,7 +191,9 @@ def learn_queue(topic_id: int | None = None, system_id: int | None = None, cours
         allowed_topics = None
     else:
         path = system_path(con, user, system_id)
-        allowed_topics = {t["id"] for t in path if t["unlocked"]}
+        allowed_topics = {t["id"] for t in path if t["unlocked"] or (only and t["id"] in only)}
+        if only is not None:
+            allowed_topics &= only
         where, args = "t.system_id=?", [system_id]
 
     rows = con.execute(
@@ -231,12 +241,20 @@ def review_queue(topic_id: int | None = None, system_id: int | None = None, cour
     """ahead=N reviews cards due within the next N days early ("review ahead"), soonest first."""
     settings = user_settings(user)
     where, args = "1=1", []
+    members_only = "JOIN course_members m ON m.course_id=s.course_id AND m.user_id=p.user_id "
     if topic_id:
-        view_topic(con, user, topic_id)
+        _c, previewing = view_topic_free(con, user, topic_id)
         where, args = "c.topic_id=?", [topic_id]
+        if previewing:
+            members_only = ""
     elif system_id:
-        view_system(con, user, system_id)
+        _c, previewing = view_system_free(con, user, system_id)
         where, args = "t.system_id=?", [system_id]
+        if previewing:
+            members_only = ""
+            if not system_is_free(con, system_id):
+                ids = sorted(free_topic_ids(con, system_id)) or [0]
+                where += f" AND c.topic_id IN ({','.join(str(int(i)) for i in ids)})"
     elif course_id:
         require_view(con, user, course_id)
         where, args = "s.course_id=?", [course_id]
@@ -250,7 +268,7 @@ def review_queue(topic_id: int | None = None, system_id: int | None = None, cour
     t_now = now()
     base = (f"FROM cards c JOIN topics t ON t.id=c.topic_id JOIN systems s ON s.id=t.system_id "
             f"JOIN card_progress p ON p.card_id=c.id AND p.user_id=? "
-            f"JOIN course_members m ON m.course_id=s.course_id AND m.user_id=p.user_id "
+            f"{members_only}"
             f"WHERE {where} AND p.state IN ('learning','review','relearning') AND p.suspended=0 AND c.disabled=0")
     ahead_counts = {d: con.execute(f"SELECT COUNT(*) {base} AND p.due > ? AND p.due <= ?",
                                    [user["id"], *args, t_now, t_now + d * 86400]).fetchone()[0] for d in (1, 3, 7)}
@@ -296,7 +314,9 @@ def skip(data: SkipIn, user=Depends(get_current_user), con=Depends(get_db, scope
     but are left out of Learn until then. Nothing about the card's memory state changes."""
     if not con.execute("SELECT 1 FROM cards WHERE id=?", (data.card_id,)).fetchone():
         raise HTTPException(404, "not_found")
-    _ensure_member(con, user, require_view(con, user, course_of_card(con, data.card_id)))
+    course, previewing = view_card_free(con, user, data.card_id)
+    if not previewing:
+        _ensure_member(con, user, course)
     settings = user_settings(user)
     until = day_start_ts(settings) + 86400
     prog = con.execute("SELECT state, due FROM card_progress WHERE user_id=? AND card_id=?", (user["id"], data.card_id)).fetchone()
@@ -324,7 +344,9 @@ def answer(data: ReviewIn, user=Depends(get_current_user), con=Depends(get_db, s
     card = con.execute("SELECT * FROM cards WHERE id=?", (data.card_id,)).fetchone()
     if not card:
         raise HTTPException(404, "not_found")
-    _ensure_member(con, user, require_view(con, user, course_of_card(con, data.card_id)))
+    course, previewing = view_card_free(con, user, data.card_id)
+    if not previewing:  # studying a free card in preview never joins the course
+        _ensure_member(con, user, course)
     settings = user_settings(user)
     prog = con.execute("SELECT * FROM card_progress WHERE user_id=? AND card_id=?", (user["id"], data.card_id)).fetchone()
     was_new = prog is None or prog["state"] == "new"
@@ -594,7 +616,9 @@ def course_stats(con, uid, course_id, sst=None) -> dict:
 
 def _home_courses(con, user, uid, t_now, sst) -> list[dict]:
     """Joined courses for Home, focused ones first (in the order picked)."""
+    from .content import active_course_id
     fids = focus_ids(user)
+    current = active_course_id(con, user)
     out = []
     for cid in course_order(con, user):
         c = con.execute("SELECT id, title, icon, color, visibility FROM courses WHERE id=?", (cid,)).fetchone()
@@ -604,7 +628,7 @@ def _home_courses(con, user, uid, t_now, sst) -> list[dict]:
             "JOIN systems s ON s.id=t.system_id WHERE p.user_id=? AND s.course_id=? AND p.state IN ('learning','review','relearning') "
             "AND p.suspended=0 AND k.disabled=0 AND p.due<=?", (uid, cid, t_now)).fetchone()[0]
         subtopics = con.execute("SELECT COUNT(*) FROM systems WHERE course_id=?", (cid,)).fetchone()[0]
-        out.append({**dict(c), "focused": cid in fids, "due": due, "total": st.get("total", 0), "learned": st.get("learned", 0),
+        out.append({**dict(c), "focused": cid in fids, "active": cid == current, "due": due, "total": st.get("total", 0), "learned": st.get("learned", 0),
                     "mature": st.get("mature", 0), "new": st.get("new", 0), "subtopics": subtopics})
     return out
 

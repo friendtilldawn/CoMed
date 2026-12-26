@@ -4,7 +4,7 @@ How CoMed's code is organised, how to run it on your own computer, and how to ch
 
 `README.md` covers what the app does and how to deploy it. `docs/comed-deck.md` covers the deck file format. This file covers the code.
 
-> **Which version this describes:** CoMed 1.7.1 (26 December 2026, database schema 7). [Section 13](#13-what-changed-in-170-and-171) lists what the last two versions changed.
+> **Which version this describes:** CoMed 1.9.0 (26 December 2026, database schema 7). [Section 13](#13-what-changed-in-181-and-190) lists what the last two versions changed.
 
 ## Contents
 
@@ -20,7 +20,7 @@ How CoMed's code is organised, how to run it on your own computer, and how to ch
 10. [Recipes](#10-recipes)
 11. [Testing](#11-testing)
 12. [Release and deploy](#12-release-and-deploy)
-13. [What changed in 1.7.0 and 1.7.1](#13-what-changed-in-170-and-171)
+13. [What changed in 1.8.1 and 1.9.0](#13-what-changed-in-181-and-190)
 14. [Troubleshooting](#14-troubleshooting)
 
 ---
@@ -234,7 +234,7 @@ Personal notes, files and videos have `private_to` set to their owner's id. **An
 
 ## 6. Database
 
-There are 38 tables plus the search index. The main ones:
+There are 44 tables plus the search index. The main ones:
 
 ```
 users ──< course_members >── courses ──< systems ──< topics ──< cards
@@ -252,7 +252,7 @@ users ──< course_members >── courses ──< systems ──< topics ─�
 | Study progress | `card_progress`, `review_log`, `user_topics`, `study_time`, `rotations` |
 | Quiz | `quiz_sets`, `questions`, `question_attempts`, `quiz_runs` |
 | Personal and reports | `highlights`, `card_reports` |
-| Social | `friendships`, `blocks`, `messages` |
+| Social | `friendships`, `blocks`, `messages`, `chat_groups`, `chat_group_members`, `group_messages`, `together_sessions`, `together_answers`, `together_results` |
 | Notifications | `notifications`, `notify_state`, `push_subscriptions` |
 | Server | `meta` (settings, schema version, push keys), `themes`, `search_index` |
 
@@ -289,7 +289,7 @@ There's no downgrade. Take a TrueNAS snapshot before releasing a database change
 
 ### Learning new cards: `GET /api/study/learn`
 
-1. Picks a subtopic: the one asked for, or the next one in your focus courses. Without a focus, the active course comes first.
+1. Picks a subtopic: the one asked for, or the next one in your focus courses. Without a focus, the active course comes first, then the person's own course order.
 2. Inside a course, the highest SKDI level goes first (4, then 3, then 2 and 1).
 3. Sorts new cards by category: definition, clinical, investigation, treatment, red flag, other, physiology.
 4. Returns one batch (7 by default), limited by the daily new-card limit.
@@ -341,7 +341,7 @@ Importing never deletes cards that are missing from the file.
 
 ## 8. API map
 
-There are 189 operations. The complete list, with every field, is at `/api/docs` on your computer (start the server with `COMED_API_DOCS=1`). Use this table to find the right file.
+There are 208 operations. The complete list, with every field, is at `/api/docs` on your computer (start the server with `COMED_API_DOCS=1`). Use this table to find the right file.
 
 | File in `routers/` | Handles | Main addresses |
 |---|---|---|
@@ -356,9 +356,11 @@ There are 189 operations. The complete list, with every field, is at `/api/docs`
 | `highlights.py` | Personal highlights | `/api/highlights` |
 | `timing.py` | Study time | `/api/time` |
 | `bundles.py` | Packages and focus | `/api/bundles`, `/api/focus` |
-| `social.py` | Status, profiles, friends, blocks, messages | `/api/people`, `/api/friends`, `/api/blocks`, `/api/messages`, `/api/presence` |
+| `social.py` | Status, profiles, friends, blocks, direct messages | `/api/people`, `/api/friends`, `/api/blocks`, `/api/messages`, `/api/presence` |
+| `groups.py` | Group chats: members, messages, system lines | `/api/groups/*` |
+| `together.py` | Do together: start, play, cancel, chat streaks | `/api/together/*`, `/api/together-options` |
 | `notifs.py` | Inbox and push | `/api/notifications`, `/api/push/*` |
-| `admin.py` | Overview, server settings, themes, invites, role tags | `/api/admin/*`, `/api/themes` |
+| `admin.py` | Overview, server settings, themes, invites, role tags, Discover order, sales | `/api/admin/*`, `/api/themes` |
 
 Status codes: `400` bad input, `401` not signed in, `403` not allowed, `404` missing or hidden, `413` file too large, `429` too fast.
 
@@ -590,37 +592,28 @@ sudo docker pull ghcr.io/friendtilldawn/comed:latest
 
 **Backups:** the download in Admin → Overview only holds the database. PDFs and images are in `/data/files` and `/data/media`, so TrueNAS snapshots of the whole dataset are the real backup.
 
-## 13. What changed in 1.7.0 and 1.7.1
+## 13. What changed in 1.8.1 and 1.9.0
 
-### 1.7.0 (22 December 2026)
-
-| Area | Change | Affects section |
-|---|---|---|
-| Focus | Rotation and Focus become one feature. A focus limits Home, Review, Learn, reminders and quiz suggestions to the chosen courses. | 7 |
-| Streak and goal | Quiz answers count towards both. | 7 |
-| Leaderboards | Three boards: Learn, Quiz (stars) and Overall (1 per card answer, 10 per star, 1 per study minute). | 7 |
-| Home | Each person arranges their own cards, saved in `settings.home_widgets`. | 5 |
-| Cards | A card can be turned off for yourself, or by an editor for the whole course. | 6, 7 |
-| Quiz | Quiz topics can be linked to a course topic, and questions imported from the Quiz tab. | 7 |
-| Locked courses | People can preview the structure before joining. Card, note and question content isn't sent. | 5 |
-| Selling | `courses` gains `price_text`, `buy_url`, `buy_label`, `sales_pitch`. Up to 200 codes at once, CSV download. | 6, 8 |
-| Security | New `throttle.py` limits sign-in, sign-up and join-code attempts. Adds security headers and a Content-Security-Policy. Imported files that aren't images, audio or video only download. | 5 |
-| API docs | `/api/docs` is off unless `COMED_API_DOCS=1`. | 3, 8 |
-| Speed | Responses are compressed, pages load when opened, new database indexes. | 9 |
-| Deck files | Resource type `article` becomes `journal`, matching the app. Before this, journals turned into "other" after an export and re-import. | 7 |
-| Deploy | `docker.yml` is removed, the image is amd64 only, and `/api/health` shows the version. | 12 |
-
-The throttle limits are also kept in memory, so the one-process rule still applies. The Content-Security-Policy blocks scripts and embeds from other websites, so a new outside service has to be added in `_csp()` in `main.py`.
-
-### 1.7.1 (26 December 2026)
+### 1.9.0 (26 December 2026)
 
 | Area | Change | Affects section |
 |---|---|---|
-| Deck files | Format version 2. A subtopic can carry `unit`, its section label on the roadmap. An import follows the file's topic order, and moves subtopics, cards, questions and guidelines to where the file has them, with everyone's progress. | 7 |
-| Moving a subtopic | Its notes, guidelines and videos move with it, both on import and in `PATCH /api/topics/{id}`. Before this, their `system_id` still pointed at the old topic, so they were listed there and deleted with it. | 6, 7 |
-| Anki import | A field that holds only an image or audio counts as filled again. This fix from 7 December was overwritten by a later upload. | 7 |
-| Phone layout | Long course titles fit beside the icon, and linked cards under a quiz answer keep their names. | 9 |
-| Build | `docker-publish.yml` builds for amd64 only, as planned for 1.7.0. | 12 |
+| Group chats | New tables `chat_groups`, `chat_group_members` (with `last_read_id` for unread counts) and `group_messages` (`kind` text / system / together). New `routers/groups.py`. Outsiders get 404 for everything about a group. `/api/social/counts` adds group unread messages to `unread`. | 6, 8 |
+| System lines | Stored as `{"event": ..., ...}` in `meta` (groups and direct messages); the app words them with the `sys_<event>` strings, so each reader sees their own language. | 9 |
+| Direct messages | `messages` gains `kind`, `together_id` and `meta`. Only text messages can be unsent. The thread returns the chat's `streak` and active `together`; polling with `after` also returns `together_updates` so cards refresh. | 8 |
+| Do together | `together_sessions` (chat key `g:<id>` or `u:<lo>:<hi>`, fixed `item_ids`, `participants` snapshot, `status`, `done_day`), `together_answers` (first answer counts) and `together_results`. New `routers/together.py`. One active session per chat (409 `together_active`); only the starter cancels; done when every participant still in the chat has finished; the starter leaving a group cancels it. Everyone must pass `can_open` (course member, or previewer on a free item) when it starts and when they answer. | 7, 8 |
+| Streaks | A chat's streak counts consecutive `done_day`s, using the reader's time zone for "today". Quiz answers in a session also go into `question_attempts`, so they count towards personal streaks and goals. | 7 |
+| Frontend | `components/Together.jsx` (card, picker, `/together/:id` play screen); `pages/Messages.jsx` handles `/messages/g/:gid`, new group and group info. | 9 |
+
+### 1.8.1 (26 December 2026)
+
+| Area | Change | Affects section |
+|---|---|---|
+| Free preview | `systems`, `topics` and `quiz_sets` gain `free_preview` (0/1). Editors set it with `free_preview` on the existing create/update endpoints, or `"free"` in deck files. | 6, 7 |
+| Access | New helpers in `perms.py`: `view_topic_free`, `view_system_free`, `view_card_free`, `view_or_free`, `row_is_free`, `set_is_free`, `free_topic_ids`. They return `(course, previewing)`; `previewing=True` means a non-member on a free item. Use them instead of `require_view` wherever a previewer may read a free item. | 5 |
+| Where free items open | Topic and subtopic pages, the cards list, one card, Learn and Review scoped to a free topic or subtopic, answer and skip, flag and hide, card reports (not editing), highlights, notes, note PDFs, guideline files, course materials (free items only), quiz topic, runs, practice, answers and finish. | 7 |
+| Never for previewers | Joining: `_ensure_member` is skipped when previewing, so studying a free card never joins the course. Course-wide items, endless mode, drills, personal items and editing stay member-only. Answer links (cards, notes) under a free question only list free items. | 5, 7 |
+| Pages | `GET /api/systems/{id}` returns the whole free topic with `free: true`, or a locked roadmap where free subtopics carry `free: true` and a real status. `GET /api/courses/{id}` returns `free: {topics, subtopics, quiz}`. The course quiz preview returns real status for free quiz topics plus `free_sets`. | 8 |
 
 ## 14. Troubleshooting
 

@@ -69,14 +69,22 @@ export function UnlockModal({ open, course, onClose, onJoined }) {
 }
 
 /** The bar at the top of a previewed course or topic. */
-export function PreviewBanner({ course, onUnlock }) {
+/** "Free to try: 3 subtopics and 1 quiz topic. Unlock the course for the rest." */
+function freeLine(t, f) {
+  const n = (key, x) => t(x === 1 ? key + '_one' : key, { n: x })
+  const parts = [f.subtopics && n('n_subtopics_free', f.subtopics), f.quiz && n('n_quiz_free', f.quiz)].filter(Boolean)
+  return t('free_course_hint', { what: parts.join(t('and_word')) })
+}
+
+/** free: null (all locked) | 'topic' / 'subtopic' / 'quiz' (this item is free to try) | 'some' (parts of this page are). */
+export function PreviewBanner({ course, onUnlock, free = null }) {
   const { t } = useT()
   return (
-    <div className="preview-banner" role="note">
-      <span className="preview-banner-lock"><Icon name="lock" size={18} /></span>
+    <div className={`preview-banner ${free ? 'is-free' : ''}`} role="note">
+      <span className="preview-banner-lock"><Icon name={free ? 'gift' : 'lock'} size={18} /></span>
       <span className="preview-banner-text">
-        <b>{t('preview_title')}</b>
-        <span className="small">{course.join_policy === 'closed' ? t('preview_hint_closed') : t('preview_hint')}</span>
+        <b>{free && free !== 'some' ? t('free_preview_title') : t('preview_title')}</b>
+        <span className="small">{free === 'some' ? (course.free ? freeLine(t, course.free) : t('free_some_hint')) : free ? t('free_item_hint_' + free) : course.join_policy === 'closed' ? t('preview_hint_closed') : t('preview_hint')}</span>
       </span>
       {course.join_policy !== 'closed' && (
         <span className="preview-banner-actions">

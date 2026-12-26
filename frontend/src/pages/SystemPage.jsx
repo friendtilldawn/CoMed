@@ -3,13 +3,14 @@ import { MineBox, mine as mineOf, shared as sharedOf } from '../components/Mine'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api } from '../api'
 import Icon from '../components/Icon'
+import SortableList from '../components/SortableList'
 import NotesPanel from '../components/NotesPanel'
 import PathView from '../components/PathView'
 import { ResourceList, VideoList } from '../components/Resources'
 import { BackLink, ConfirmButton, Empty, ErrorBox, Field, Modal, Spinner, Tabs } from '../components/ui'
 import { useAuth, useLoad, useT, useToast } from '../context'
 import { pct, systemName } from '../util'
-import { SystemForm } from './Systems'
+import { FreePreviewCheck, SystemForm } from './Systems'
 import { SKDI_LEVELS, SkdiChip } from '../components/Skdi'
 import { LockedMaterials, PreviewBanner, UnlockModal } from '../components/Unlock'
 import { QuizNudge, pickQuiz, quizLink } from '../components/TopicQuiz'
@@ -30,7 +31,9 @@ export default function SystemPage() {
   if (loading && !s) return <Spinner />
   if (error) return <ErrorBox error={error} onRetry={reload} />
   const st = s.stats
-  const locked = !!s.preview
+  const preview = !!s.preview
+  const locked = preview && !s.free // a free topic opens like in a joined course
+  const freeNew = locked ? s.topics.filter((x) => x.free).reduce((a, x) => a + (x.stats?.new || 0), 0) : 0
   const ask = () => setUnlocking(true)
   const cnt = s.counts || { notes: s.notes.length, guidelines: s.resources.length, videos: s.videos.length }
   const cardTotal = locked ? s.topics.reduce((a, x) => a + (x.stats?.total || 0), 0) : st.total
@@ -75,7 +78,12 @@ export default function SystemPage() {
       </header>
 
       <div className="cta-row">
-        {locked && <PreviewBanner course={s.course} onUnlock={ask} />}
+        {preview && <PreviewBanner course={s.course} onUnlock={ask} free={s.free ? 'topic' : s.free_topics ? 'some' : null} />}
+        {freeNew > 0 && (
+          <button className="btn btn-primary" onClick={() => nav(`/study/learn?system_id=${s.id}`)}>
+            <Icon name="book" size={18} /> {t('learn_free_cards')}
+          </button>
+        )}
         {s.next_topic_id && (
           <button className="btn btn-primary" onClick={() => nav(`/study/learn?system_id=${s.id}`)}>
             <Icon name="book" size={18} /> {t('learn_new_cards')}
@@ -86,7 +94,7 @@ export default function SystemPage() {
             <Icon name="repeat" size={18} /> {t('review_n', { n: st.due })}
           </button>
         )}
-        {st.learned > 0 && (
+        {st.learned > 0 && !preview && (
           <Link className="btn btn-ghost" to={`/study/drill?system_id=${s.id}`}>
             <Icon name="bolt" size={18} /> {t('drill')}
           </Link>
@@ -100,16 +108,17 @@ export default function SystemPage() {
       <div className="tab-panel">
         {tab === 'path' &&
           (s.topics.length ? (
-            <PathView topics={s.topics} onChanged={reload} canEdit={s.can_edit} onLocked={locked ? ask : undefined} finale={finale} />
+            <PathView topics={s.topics} onChanged={reload} canEdit={s.can_edit} onLocked={locked ? ask : undefined} finale={finale}
+              highlightId={Number(sp.get('from')) || null} />
           ) : (
             <Empty icon="pulse" title={t('no_topics')} action={s.can_edit && (
               <button className="btn btn-primary" onClick={() => setSp({ tab: 'manage' })}>{t('add_topic')}</button>
             )}>{t('no_topics_hint')}</Empty>
           ))}
         {locked && tab !== 'path' && <LockedMaterials kind={tab} count={cnt[tab]} onUnlock={ask} />}
-        {!locked && tab === 'notes' && <><NotesPanel notes={sharedOf(s.notes)} scope={{ system_id: s.id }} canEdit={!!s.perms?.notes} /><MineBox kind="notes" items={mineOf(s.notes)} scope={{ system_id: s.id }} /></>}
-        {!locked && tab === 'guidelines' && <><ResourceList items={sharedOf(s.resources)} scope={{ system_id: s.id }} canEdit={!!s.perms?.guidelines} onChanged={reload} /><MineBox kind="guidelines" items={mineOf(s.resources)} scope={{ system_id: s.id }} onChanged={reload} /></>}
-        {!locked && tab === 'videos' && <><VideoList items={sharedOf(s.videos)} scope={{ system_id: s.id }} canEdit={!!s.perms?.videos} onChanged={reload} /><MineBox kind="videos" items={mineOf(s.videos)} scope={{ system_id: s.id }} onChanged={reload} /></>}
+        {!locked && tab === 'notes' && <><NotesPanel notes={sharedOf(s.notes)} scope={{ system_id: s.id }} canEdit={!!s.perms?.notes} />{!preview && <MineBox kind="notes" items={mineOf(s.notes)} scope={{ system_id: s.id }} />}</>}
+        {!locked && tab === 'guidelines' && <><ResourceList items={sharedOf(s.resources)} scope={{ system_id: s.id }} canEdit={!!s.perms?.guidelines} onChanged={reload} />{!preview && <MineBox kind="guidelines" items={mineOf(s.resources)} scope={{ system_id: s.id }} onChanged={reload} />}</>}
+        {!locked && tab === 'videos' && <><VideoList items={sharedOf(s.videos)} scope={{ system_id: s.id }} canEdit={!!s.perms?.videos} onChanged={reload} />{!preview && <MineBox kind="videos" items={mineOf(s.videos)} scope={{ system_id: s.id }} onChanged={reload} />}</>}
         {tab === 'manage' && <ManageTopics system={s} onChanged={reload} />}
       </div>
       <UnlockModal open={unlocking} course={s.course} onClose={() => setUnlocking(false)} onJoined={() => { setUnlocking(false); reload() }} />
@@ -171,6 +180,7 @@ export function TopicForm({ open, onClose, systemId, topic, onSaved, units = [] 
         <Field label={t('description')}>
           <textarea rows={2} value={v.description || ''} onChange={set('description')} />
         </Field>
+        <FreePreviewCheck value={v.free_preview} onChange={(on) => setF({ ...v, free_preview: on })} hint={t('free_preview_subtopic_hint')} />
       </div>
     </Modal>
   )
@@ -178,7 +188,6 @@ export function TopicForm({ open, onClose, systemId, topic, onSaved, units = [] 
 
 function ManageTopics({ system, onChanged }) {
   const { t, errorText } = useT()
-  const canSwap = (a, b) => !!a && !!b
   const sortSkdi = async () => {
     try {
       await api.post(`/api/systems/${system.id}/sort-skdi`)
@@ -195,14 +204,28 @@ function ManageTopics({ system, onChanged }) {
   const [form, setForm] = useState(null)
   const units = [...new Set(system.topics.map((x) => x.unit).filter(Boolean))]
 
-  const move = async (i, dir) => {
-    const l = [...list]
-    const j = i + dir
-    if (j < 0 || j >= l.length) return
-    ;[l[i], l[j]] = [l[j], l[i]]
+  const save = async (l) => {
+    const before = list
     setList(l)
-    await api.post('/api/topics/reorder', { ids: l.map((x) => x.id) })
-    onChanged()
+    try {
+      await api.post('/api/topics/reorder', { ids: l.map((x) => x.id) })
+      onChanged()
+    } catch (e) {
+      setList(before)
+      toast(errorText(e), 'error')
+    }
+  }
+  const toggleFree = async (topic) => {
+    const on = !topic.free_preview
+    setList((l) => l.map((x) => (x.id === topic.id ? { ...x, free_preview: on ? 1 : 0 } : x)))
+    try {
+      await api.patch(`/api/topics/${topic.id}`, { free_preview: on })
+      toast(on ? t('free_on', { name: topic.name }) : t('free_off', { name: topic.name }))
+      onChanged()
+    } catch (e) {
+      toast(errorText(e), 'error')
+      onChanged()
+    }
   }
   const remove = async (id) => {
     try {
@@ -232,23 +255,25 @@ function ManageTopics({ system, onChanged }) {
         <p className="small muted" style={{ margin: 0 }}>{t('skdi_order_note')}</p>
         <button className="btn btn-small btn-ghost" onClick={sortSkdi}>{t('sort_by_skdi')}</button>
       </div>
-      <ul className="manage-list">
-        {list.map((topic, i) => (
-          <li key={topic.id}>
+      <SortableList items={list} onReorder={save} className="manage-list" label={t('arrange')}
+        renderItem={(topic) => (
+          <>
             <div className="manage-main">
               <span className="manage-unit small muted">{topic.unit}</span>
               <Link to={`/topics/${topic.id}`}>{topic.name}</Link>
               <span className="small muted">{t('kind_topic_' + topic.kind)} · {topic.stats.total} {t('cards')} <SkdiChip level={topic.skdi} /></span>
             </div>
             <div className="manage-actions">
-              <button className="icon-btn" disabled={!canSwap(list[i - 1], topic)} onClick={() => move(i, -1)} aria-label={t('move_up')}>▲</button>
-              <button className="icon-btn" disabled={!canSwap(topic, list[i + 1])} onClick={() => move(i, 1)} aria-label={t('move_down')}>▼</button>
+              <button className={`free-toggle ${topic.free_preview || system.free_preview ? 'on' : ''}`} disabled={!!system.free_preview}
+                onClick={() => toggleFree(topic)} aria-pressed={!!(topic.free_preview || system.free_preview)}
+                title={system.free_preview ? t('free_via_topic') : t('free_preview_label')}>
+                <Icon name="gift" size={15} /> {t('free_tag')}
+              </button>
               <button className="icon-btn" onClick={() => setForm(topic)} aria-label={t('edit')}><Icon name="edit" size={18} /></button>
               <ConfirmButton className="icon-btn btn-danger" onConfirm={() => remove(topic.id)}><Icon name="trash" size={18} /></ConfirmButton>
             </div>
-          </li>
-        ))}
-      </ul>
+          </>
+        )} />
       <div className="danger-zone">
         <p className="small muted">{t('delete_system_hint')}</p>
         <ConfirmButton onConfirm={removeSystem}>{t('delete_system')}</ConfirmButton>

@@ -48,7 +48,7 @@ export function connectorPath(x1, y1, x2, y2) {
   return d
 }
 
-export default function PathView({ topics, onChanged, canEdit, onLocked, finale }) {
+export default function PathView({ topics, onChanged, canEdit, onLocked, finale, highlightId }) {
   const { t } = useT()
   const nav = useNavigate()
   const wrapRef = useRef(null)
@@ -86,6 +86,13 @@ export default function PathView({ topics, onChanged, canEdit, onLocked, finale 
   }, [topics, sway, !!finale])
 
   const nodes = layout.items.filter((i) => i.type === 'node')
+  // Previewing a code-only course: free subtopics open as usual, the rest ask for the code.
+  const open = (topic) => (onLocked && !topic.free ? onLocked(topic) : setSel(topic))
+  useEffect(() => {
+    if (!highlightId) return
+    const el = document.querySelector(`.path-node-wrap[data-topic="${highlightId}"]`)
+    if (el) el.scrollIntoView({ block: 'center', behavior: 'smooth' })
+  }, [highlightId, layout.height])
   const fin = layout.items.find((i) => i.type === 'finale')
   const lastNode = nodes[nodes.length - 1]
   const currentId = (topics.find((x) => x.unlocked && (x.status === 'in_progress' || x.status === 'available') && x.stats.total > 0) || {}).id
@@ -132,10 +139,11 @@ export default function PathView({ topics, onChanged, canEdit, onLocked, finale 
         ) : (
           <div
             key={item.topic.id}
-            className={`path-node-wrap status-${item.topic.status} kind-${item.topic.kind} ${item.x > 0 ? 'label-left' : 'label-right'}`}
+            className={`path-node-wrap status-${item.topic.status} kind-${item.topic.kind} ${item.x > 0 ? 'label-left' : 'label-right'} ${item.topic.id === highlightId ? 'just-back' : ''}`}
+            data-topic={item.topic.id}
             style={{ top: item.y, left: cx + item.x - NODE / 2 }}
           >
-            <button className="path-node" onClick={() => (onLocked ? onLocked(item.topic) : setSel(item.topic))} aria-label={`${item.topic.name} (${t('status_' + item.topic.status)})`}>
+            <button className="path-node" onClick={() => open(item.topic)} aria-label={`${item.topic.name} (${t('status_' + item.topic.status)})${item.topic.free ? ` · ${t('free_tag')}` : ''}`}>
               {item.topic.status === 'in_progress' && (
                 <svg className="path-ring" width={RING_BOX} height={RING_BOX} aria-hidden="true"
                   style={{ left: NODE / 2 - RING_BOX / 2, top: (NODE + LIP) / 2 - RING_BOX / 2 }}>
@@ -157,12 +165,13 @@ export default function PathView({ topics, onChanged, canEdit, onLocked, finale 
             {item.topic.peers?.length > 0 && <PeerStack peers={item.topic.peers} />}
             <button
               className="path-text"
-              onClick={() => (onLocked ? onLocked(item.topic) : setSel(item.topic))}
+              onClick={() => open(item.topic)}
               tabIndex={-1}
               style={{ width: item.x > 0 ? Math.max(90, Math.min(190, cx + item.x - NODE / 2 - 22)) : Math.max(90, Math.min(190, width - (cx + item.x + NODE / 2) - 22)) }}
             >
               {item.topic.id === currentId && <span className="path-bubble">{item.topic.status === 'in_progress' ? t('continue') : t('start')}</span>}
               <span className="path-label">{item.topic.name}</span>
+              {(item.topic.free || (canEdit && item.topic.free_preview)) && <span className="free-tag">{t('free_tag')}</span>}
               {item.topic.skdi && <SkdiChip level={item.topic.skdi} className="path-skdi" />}
               {item.topic.stats.total > 0 && (
                 <span className="path-meta">

@@ -227,8 +227,11 @@ function CoursePill({ collapsed }) {
   }, [loc.pathname, focus.join(',')]) // eslint-disable-line react-hooks/exhaustive-deps
   const pick = async (c) => {
     try {
-      await api.post(`/api/courses/${c.id}/activate`)
-      setActive(c)
+      // With a focus, the current course follows the focus: only a focused course can become current.
+      if (!focus.length || focus.includes(c.id)) {
+        await api.post(`/api/courses/${c.id}/activate`)
+        setActive(c)
+      }
       pop.setOpen(false)
       nav(`/courses/${c.id}`)
     } catch (e) {
@@ -248,6 +251,7 @@ function CoursePill({ collapsed }) {
       {pop.open && (
         <div className="popover course-pop" role="menu">
           <p className="pop-label">{t('your_courses')}</p>
+          {focus.length > 0 && <p className="pop-note small muted">{t('switch_follows_focus')}</p>}
           {(courses || []).map((c) => (
             <button key={c.id} role="menuitem" className={`pop-item ${active?.id === c.id ? 'on' : ''}`} onClick={() => pick(c)}>
               <span className="course-emoji">{c.icon}</span> <span className="pop-item-text">{c.title}</span>

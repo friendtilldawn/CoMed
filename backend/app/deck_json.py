@@ -145,7 +145,7 @@ def validate(deck: dict) -> dict:
                "emoji": _s(st.get("emoji") or st.get("icon"), f"{where}.emoji", 16).strip(), "color": _s(st.get("color"), f"{where}.color", 16),
                "description": _s(st.get("description"), f"{where}.description", 2000),
                "notes": _notes(st.get("notes"), where), "resources": _resources(st.get("resources"), where),
-               "videos": _videos(st.get("videos"), where), "roadmap": []}
+               "videos": _videos(st.get("videos"), where), "roadmap": [], "free": _free(st)}
         for j, tp in enumerate(_list(st.get("roadmap") or st.get("topics"), f"{where}.roadmap")):
             tw = f"{where}.roadmap[{j}]"
             if not isinstance(tp, dict):
@@ -157,7 +157,7 @@ def validate(deck: dict) -> dict:
                      "skdi": parse_skdi(tp.get("skdi")),
                      "unit": None if unit is None else _s(unit, f"{tw}.unit", 120).strip(),  # None: the file doesn't say
                      "notes": _notes(tp.get("notes"), tw), "resources": _resources(tp.get("resources"), tw),
-                     "videos": _videos(tp.get("videos"), tw), "cards": []}
+                     "videos": _videos(tp.get("videos"), tw), "cards": [], "free": _free(tp)}
             for k, cd in enumerate(_list(tp.get("cards"), f"{tw}.cards")):
                 cw = f"{tw}.cards[{k}]"
                 if not isinstance(cd, dict):
@@ -196,6 +196,12 @@ def validate(deck: dict) -> dict:
     return out
 
 
+def _free(item) -> bool | None:
+    """ "free": true opens the item to people previewing a code-only course. None: the file doesn't say (keep as is)."""
+    v = item.get("free", item.get("free_preview"))
+    return None if v is None else bool(v)
+
+
 def _quiz(v) -> list:
     """quiz: [{id, name, emoji, skdi, description, questions: [{id, type: mcq|blank, stem, options, answer, answers,
     explanation, cards: [card ids], notes: [note titles]}]}]"""
@@ -211,7 +217,8 @@ def _quiz(v) -> list:
              "topic": _s(qs.get("topic") or qs.get("subtopic") or qs.get("linked_topic"), f"{w}.topic", 160).strip(),
              # a question bank only for endless mode (not on the quiz map, no stars)
              "endless_only": bool(qs.get("endless_only") or qs.get("endless")
-                                  or str(qs.get("mode") or "").strip().lower() == "endless")}
+                                  or str(qs.get("mode") or "").strip().lower() == "endless"),
+             "free": _free(qs)}
         for j, q in enumerate(_list(qs.get("questions"), f"{w}.questions")):
             qw = f"{w}.questions[{j}]"
             if not isinstance(q, dict):
@@ -289,13 +296,15 @@ def _import_quiz(con, cid, quiz, m, stats):
                         "system_id=COALESCE(?, system_id), endless_only=? WHERE id=?",
                         (s["name"], s["emoji"], s["skdi"], s["description"], s["description"], s["id"] or None, linked,
                          1 if s["endless_only"] else 0, set_id))
+            if s.get("free") is not None:
+                con.execute("UPDATE quiz_sets SET free_preview=? WHERE id=?", (int(s["free"]), set_id))
             stats["quiz_topics"]["updated"] += 1
         else:
             set_id = con.execute("INSERT INTO quiz_sets(course_id, name, icon, skdi, description, position, ext_id, system_id, created_at, "
-                                 "endless_only) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                                 "endless_only, free_preview) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                                  (cid, s["name"], s["emoji"], s["skdi"], s["description"],
                                   next_position(con, "quiz_sets", "course_id=?", (cid,)), s["id"] or _new_id(s["name"]), linked, now(),
-                                  1 if s["endless_only"] else 0)).lastrowid
+                                  1 if s["endless_only"] else 0, int(bool(s.get("free"))))).lastrowid
             stats["quiz_topics"]["new"] += 1
         set_ids.append(set_id)
     _file_order(con, "quiz_sets", cid, set_ids)
@@ -529,13 +538,16 @@ def _upsert_subtopic(con, cid, st, taken, course_icon, stats) -> int:
         con.execute("UPDATE systems SET name=?, icon=COALESCE(?, icon), color=COALESCE(NULLIF(?, ''), color), "
                     "description=CASE WHEN ?!='' THEN ? ELSE description END, ext_id=COALESCE(?, ext_id) WHERE id=?",
                     (st["name"], icon, st["color"], st["description"], st["description"], st["id"] or None, row["id"]))
+        if st.get("free") is not None:
+            con.execute("UPDATE systems SET free_preview=? WHERE id=?", (int(st["free"]), row["id"]))
         stats["subtopics"]["updated"] += 1
         return row["id"]
     stats["subtopics"]["new"] += 1
     return con.execute(
-        "INSERT INTO systems(course_id, name, icon, color, position, description, ext_id, created_at) VALUES (?,?,?,?,?,?,?,?)",
+        "INSERT INTO systems(course_id, name, icon, color, position, description, ext_id, created_at, free_preview) VALUES (?,?,?,?,?,?,?,?,?)",
         (cid, st["name"], icon or guess_emoji(st["name"], "📘", avoid=course_icon), st["color"] or "#46617A",
-         next_position(con, "systems", "course_id=?", (cid,)), st["description"], st["id"] or _new_id(st["name"]), now())).lastrowid
+         next_position(con, "systems", "course_id=?", (cid,)), st["description"], st["id"] or _new_id(st["name"]), now(),
+         int(bool(st.get("free"))))).lastrowid
 
 
 def _upsert_topic(con, cid, sid, tp, pos, taken, stats) -> int:
@@ -553,14 +565,17 @@ def _upsert_topic(con, cid, sid, tp, pos, taken, stats) -> int:
         con.execute("UPDATE topics SET system_id=?, name=?, unit=?, kind=?, position=?, description=CASE WHEN ?!='' THEN ? ELSE description END, "
                     "ext_id=COALESCE(?, ext_id), skdi=COALESCE(?, skdi) WHERE id=?",
                     (sid, tp["title"], unit, tp["kind"], pos, tp["description"], tp["description"], tp["id"] or None, skdi, row["id"]))
+        if tp.get("free") is not None:
+            con.execute("UPDATE topics SET free_preview=? WHERE id=?", (int(tp["free"]), row["id"]))
         if moved:  # its notes, guidelines and videos go along
             for table in ("notes", "resources", "videos"):
                 con.execute(f"UPDATE {table} SET system_id=? WHERE topic_id=?", (sid, row["id"]))
         stats["topics"]["updated"] += 1
         return row["id"]
     stats["topics"]["new"] += 1
-    return con.execute("INSERT INTO topics(system_id, name, unit, kind, position, description, ext_id, created_at, skdi) VALUES (?,?,?,?,?,?,?,?,?)",
-                       (sid, tp["title"], tp["unit"] or "", tp["kind"], pos, tp["description"], tp["id"] or _new_id(tp["title"]), now(), skdi)).lastrowid
+    return con.execute("INSERT INTO topics(system_id, name, unit, kind, position, description, ext_id, created_at, skdi, free_preview) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                       (sid, tp["title"], tp["unit"] or "", tp["kind"], pos, tp["description"], tp["id"] or _new_id(tp["title"]), now(), skdi,
+                        int(bool(tp.get("free"))))).lastrowid
 
 
 def _skdi_of_cards(tp) -> str | None:
@@ -701,6 +716,8 @@ def export_course(con, course_id: int) -> tuple[dict, set]:
         sub = {"id": _ensure_ext(con, "systems", s, s["name"]), "name": s["name"], "emoji": s["icon"] or "", "color": s["color"] or ""}
         if s["description"]:
             sub["description"] = s["description"]
+        if s["free_preview"]:
+            sub["free"] = True
         sub.update(mats(s["id"], None))
         sub["roadmap"] = []
         for t in con.execute("SELECT * FROM topics WHERE system_id=? ORDER BY position, id", (s["id"],)).fetchall():
@@ -711,6 +728,8 @@ def export_course(con, course_id: int) -> tuple[dict, set]:
                 tp["unit"] = t["unit"]
             if t["description"]:
                 tp["description"] = t["description"]
+            if t["free_preview"]:
+                tp["free"] = True
             tp.update(mats(s["id"], t["id"]))
             tp["cards"] = []
             seen_groups = set()
@@ -746,6 +765,8 @@ def export_course(con, course_id: int) -> tuple[dict, set]:
             sx["description"] = s["description"]
         if s["endless_only"]:
             sx["endless_only"] = True
+        if s["free_preview"]:
+            sx["free"] = True
         if s["system_id"]:
             sys_row = con.execute("SELECT * FROM systems WHERE id=?", (s["system_id"],)).fetchone()
             if sys_row:

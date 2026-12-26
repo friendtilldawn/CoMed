@@ -9,7 +9,7 @@ from pydantic import BaseModel
 
 from ..common import get_current_user
 from ..db import get_db, now, rows_to_list
-from ..perms import course_of_card, require_view
+from ..perms import course_of_card, require_view, set_is_free, view_card_free, view_or_free
 
 router = APIRouter(prefix="/api")
 
@@ -41,6 +41,17 @@ def _course_of(con, kind, item_id) -> int:
     return row[0]
 
 
+def _can_open(con, user, kind, item_id):
+    """Members, or someone previewing the course on a free card / free quiz topic."""
+    if kind == "card":
+        view_card_free(con, user, item_id)
+        return
+    s = con.execute("SELECT s.* FROM questions q JOIN quiz_sets s ON s.id=q.set_id WHERE q.id=?", (item_id,)).fetchone()
+    if not s:
+        raise HTTPException(404, "not_found")
+    view_or_free(con, user, s["course_id"], set_is_free(s))
+
+
 @router.get("/highlights")
 def list_highlights(kind: str, ids: str = "", user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     """Your highlights for several cards or questions at once: {item_id: [highlight, …]}."""
@@ -67,7 +78,7 @@ def add_highlight(data: HighlightIn, user=Depends(get_current_user), con=Depends
         raise HTTPException(400, "highlight_empty")
     if len(quote) > 3000:
         raise HTTPException(400, "highlight_too_long")
-    require_view(con, user, _course_of(con, data.kind, data.item_id))
+    _can_open(con, user, data.kind, data.item_id)
     if con.execute("SELECT COUNT(*) FROM highlights WHERE user_id=? AND kind=? AND item_id=?",
                    (user["id"], data.kind, data.item_id)).fetchone()[0] >= 100:
         raise HTTPException(400, "too_many_highlights")

@@ -4,6 +4,7 @@ Everyone on the server can see everyone (minus blocks). Friend requests sit on t
 Status privacy: each person picks who sees their status (everyone / friends / nobody); people who
 can't see it get "offline", like "appear offline".
 """
+import json
 import os
 import re
 import secrets
@@ -152,6 +153,9 @@ def _counts(con, uid, user=None) -> dict:
     unread_rows = con.execute(
         "SELECT sender_id, COUNT(*) FROM messages WHERE recipient_id=? AND read_at IS NULL GROUP BY sender_id", (uid,)).fetchall()
     unread = sum(n for s, n in unread_rows if s not in i_blocked)
+    unread += con.execute(  # group chats: messages after the last one I read, not mine
+        "SELECT COUNT(*) FROM group_messages g JOIN chat_group_members m ON m.group_id=g.group_id AND m.user_id=? "
+        "WHERE g.id>m.last_read_id AND g.deleted=0 AND (g.sender_id IS NULL OR g.sender_id!=?)", (uid, uid)).fetchone()[0]
     requests = con.execute(
         "SELECT COUNT(*) FROM friendships f WHERE f.addressee_id=? AND f.status='pending' "
         "AND f.requester_id NOT IN (SELECT blocked_id FROM blocks WHERE blocker_id=?)", (uid, uid)).fetchone()[0]
@@ -433,11 +437,15 @@ def _msg(con, m, me_id, courses_cache: dict) -> dict:
         if c:
             course = c | {"joined": bool(con.execute("SELECT 1 FROM course_members WHERE user_id=? AND course_id=?",
                                                           (me_id, c["id"])).fetchone())}
-    return {
+    d = {
         "id": m["id"], "mine": m["sender_id"] == me_id, "body": m["body"], "image": m["image"], "course": course,
         "had_course": bool(m["course_id"]) or None, "created_at": m["created_at"], "read_at": m["read_at"],
-        "deleted": bool(m["deleted"]),
+        "deleted": bool(m["deleted"]), "kind": m["kind"] or "text", "meta": json.loads(m["meta"]) if m["meta"] else None,
     }
+    if d["kind"] == "together" and m["together_id"]:
+        from .together import summary
+        d["together"] = summary(con, m["together_id"], me_id)
+    return d
 
 
 @router.get("/messages")
@@ -495,8 +503,14 @@ def thread(uid: int, before: int | None = None, after: int | None = None, user=D
     last_read = con.execute("SELECT MAX(id) FROM messages WHERE sender_id=? AND recipient_id=? AND read_at IS NOT NULL",
                             (me, uid)).fetchone()[0]
     cache = {}
-    return {"user": p, "messages": [_msg(con, m, me, cache) for m in rows], "has_more": more,
-            "can_send": ok, "reason": reason, "last_read_id": last_read}
+    from .together import active_summary, chat_streak, recent_summaries, user_chat_key
+    key = user_chat_key(me, uid)
+    out = {"user": p, "messages": [_msg(con, m, me, cache) for m in rows], "has_more": more,
+           "can_send": ok, "reason": reason, "last_read_id": last_read,
+           "streak": chat_streak(con, key, user), "together": active_summary(con, key, me)}
+    if after:
+        out["together_updates"] = recent_summaries(con, key, me)
+    return out
 
 
 class MessageIn(BaseModel):
@@ -540,7 +554,7 @@ def send(uid: int, data: MessageIn, user=Depends(get_current_user), con=Depends(
 @router.delete("/messages/item/{mid}")
 def unsend(mid: int, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     m = con.execute("SELECT * FROM messages WHERE id=?", (mid,)).fetchone()
-    if not m or m["sender_id"] != user["id"]:
+    if not m or m["sender_id"] != user["id"] or (m["kind"] or "text") != "text":
         raise HTTPException(404, "not_found")
     con.execute("UPDATE messages SET body='', image=NULL, course_id=NULL, deleted=1 WHERE id=?", (mid,))
     # With secure_delete on, checkpointing now also clears the old text from the write-ahead log.

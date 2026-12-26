@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { api } from '../api'
 import Icon from '../components/Icon'
+import SortableList from '../components/SortableList'
 import { AiPromptButton } from '../components/AiPrompt'
 import { Stars } from '../components/Stars'
 import { captureStreak, StreakCelebration } from '../components/Celebrate'
@@ -98,6 +99,7 @@ export function QuizTab({ course, onLocked, board }) {
   return (
     <div className="quiz-tab">
       <p className="muted small quiz-intro">{t('quiz_intro')}</p>
+      {data.preview && data.free_sets > 0 && <p className="free-note small"><Icon name="gift" size={16} /> <span>{t(data.free_sets === 1 ? 'quiz_free_note_one' : 'quiz_free_note', { n: data.free_sets })}</span></p>}
       {!data.preview && board}
       {data.can_edit && (
         <div className="row-actions quiz-tools">
@@ -115,8 +117,8 @@ export function QuizTab({ course, onLocked, board }) {
       ) : !sets.length ? (
         <Empty icon="bolt" title={t('quiz_empty')}>{data.can_edit ? t('quiz_empty_editor') : t('quiz_empty_hint')}</Empty>
       ) : (
-        <QuizPath sets={sets} nextId={data.next_id} onOpen={data.preview ? () => onLocked?.() : setSel} endless={data.endless} course={course}
-          onEndlessLocked={data.preview ? onLocked : null} />
+        <QuizPath sets={sets} nextId={data.next_id} onOpen={data.preview ? (s) => (s.free && s.total ? setSel(s) : onLocked?.()) : setSel}
+          endless={data.endless} course={course} onEndlessLocked={data.preview ? onLocked : null} canEdit={data.can_edit} />
       )}
       {data.can_edit && !arranging && <EndlessBanks banks={data.endless?.banks || []} onEdit={setForm} onAdd={() => setForm({ endless_only: 1 })} />}
       <QuizSheet set={sel} canEdit={data.can_edit} onClose={() => setSel(null)} onEdit={(s) => { setSel(null); setForm(s) }} />
@@ -126,7 +128,7 @@ export function QuizTab({ course, onLocked, board }) {
   )
 }
 
-function QuizPath({ sets, nextId, onOpen, endless, course, onEndlessLocked }) {
+function QuizPath({ sets, nextId, onOpen, endless, course, onEndlessLocked, canEdit }) {
   const { t } = useT()
   const nav = useNavigate()
   const toast = useToast()
@@ -167,6 +169,7 @@ function QuizPath({ sets, nextId, onOpen, endless, course, onEndlessLocked }) {
             style={{ width: x > 0 ? Math.max(90, Math.min(190, cx + x - NODE / 2 - 22)) : Math.max(90, Math.min(190, width - (cx + x + NODE / 2) - 22)) }}>
             {s.id === nextId && <span className="path-bubble">{s.status === 'retry' ? t('try_again') : t('start')}</span>}
             <span className="path-label">{s.name}</span>
+            {(s.free || (canEdit && s.free_preview)) && <span className="free-tag">{t('free_tag')}</span>}
             {s.skdi && <SkdiChip level={s.skdi} className="path-skdi" />}
             {s.best_stars != null && <Stars n={s.best_stars} size={15} className="path-stars" />}
             <span className="path-meta">{!s.total ? t('quiz_soon') : s.locked ? (onEndlessLocked ? t('n_questions', { n: s.total }) : t('quiz_locked_short')) : s.best_stars != null ? t('best_score', { n: s.best_correct, total: s.best_total }) : t('n_questions', { n: s.total })}</span>
@@ -258,11 +261,11 @@ function SetForm({ open, set, course, subtopics = [], onClose, onSaved }) {
   const toast = useToast()
   const [v, setV] = useState({})
   useEffect(() => {
-    if (open) setV({ name: set?.name || '', icon: set?.icon || '', skdi: set?.skdi || '', description: set?.description || '', system_id: set?.system_id || '', endless_only: !!set?.endless_only })
+    if (open) setV({ name: set?.name || '', icon: set?.icon || '', skdi: set?.skdi || '', description: set?.description || '', system_id: set?.system_id || '', endless_only: !!set?.endless_only, free_preview: !!set?.free_preview })
   }, [open, set])
   const save = async () => {
     try {
-      const body = { ...v, system_id: v.system_id ? Number(v.system_id) : 0, endless_only: !!v.endless_only }
+      const body = { ...v, system_id: v.system_id ? Number(v.system_id) : 0, endless_only: !!v.endless_only, free_preview: !!v.free_preview && !v.endless_only }
       if (set?.id) await api.patch(`/api/quiz-sets/${set.id}`, body)
       else await api.post('/api/quiz-sets', { ...body, course_id: course.id })
       toast(t('saved'))
@@ -299,6 +302,12 @@ function SetForm({ open, set, course, subtopics = [], onClose, onSaved }) {
           <label className="check"><input type="checkbox" checked={!!v.endless_only} onChange={(e) => setV({ ...v, endless_only: e.target.checked })} /> {t('endless_only_label')}</label>
           <span className="field-hint">{t('endless_only_hint')}</span>
         </div>
+        {!v.endless_only && (
+          <div className="field">
+            <label className="check"><input type="checkbox" checked={!!v.free_preview} onChange={(e) => setV({ ...v, free_preview: e.target.checked })} /> <Icon name="gift" size={16} /> {t('free_preview_label')}</label>
+            <span className="field-hint">{t('free_preview_quiz_hint')}</span>
+          </div>
+        )}
         {subtopics.length > 0 && !v.endless_only && (
           <Field label={t('quiz_linked_subtopic')} hint={t('quiz_linked_subtopic_hint')}>
             <select value={v.system_id || ''} onChange={set_('system_id')}>
@@ -317,16 +326,14 @@ function ArrangeSets({ course, sets, onChanged, onEdit }) {
   const toast = useToast()
   const [list, setList] = useState(sets)
   useEffect(() => setList(sets), [sets])
-  const move = async (i, dir) => {
-    const l = [...list]
-    const j = i + dir
-    if (j < 0 || j >= l.length) return
-    ;[l[i], l[j]] = [l[j], l[i]]
+  const save = async (l) => {
+    const before = list
     setList(l)
     try {
       await api.post(`/api/courses/${course.id}/quiz/reorder`, { ids: l.map((s) => s.id) })
       onChanged()
     } catch (e) {
+      setList(before)
       toast(errorText(e), 'error')
     }
   }
@@ -341,23 +348,20 @@ function ArrangeSets({ course, sets, onChanged, onEdit }) {
         <p className="small muted" style={{ margin: 0 }}>{t('quiz_arrange_hint')}</p>
         <button className="btn btn-small btn-ghost" onClick={sortSkdi}>{t('sort_by_skdi')}</button>
       </div>
-      <ul className="manage-list">
-        {list.map((s, i) => (
-          <li key={s.id}>
+      <SortableList items={list} onReorder={save} className="manage-list" label={t('arrange')}
+        renderItem={(s) => (
+          <>
             <span className="manage-icon">{s.icon || '❓'}</span>
             <div className="manage-main">
               <b>{s.name}</b>
               <span className="small muted">{t('n_questions', { n: s.total })} <SkdiChip level={s.skdi} /></span>
             </div>
             <div className="manage-actions">
-              <button className="icon-btn" disabled={i === 0} onClick={() => move(i, -1)} aria-label={t('move_up')}>▲</button>
-              <button className="icon-btn" disabled={i === list.length - 1} onClick={() => move(i, 1)} aria-label={t('move_down')}>▼</button>
               <button className="icon-btn" onClick={() => onEdit(s)} aria-label={t('edit')}><Icon name="edit" size={16} /></button>
               <Link className="icon-btn" to={`/quiz/${s.id}/manage`} aria-label={t('manage_questions')} title={t('manage_questions')}><Icon name="menu" size={16} /></Link>
             </div>
-          </li>
-        ))}
-      </ul>
+          </>
+        )} />
     </div>
   )
 }
@@ -652,19 +656,41 @@ export function QuizManage() {
   if (error) return <ErrorBox error={error} onRetry={reload} />
   if (loading && !data) return <Spinner />
   const qs = data.questions
-  const move = async (i, dir) => {
-    const l = [...qs]
-    const j = i + dir
-    if (j < 0 || j >= l.length) return
-    ;[l[i], l[j]] = [l[j], l[i]]
+  const save = async (l) => {
+    const before = qs
     setData({ ...data, questions: l })
-    try { await api.post(`/api/quiz-sets/${setId}/questions/reorder`, { ids: l.map((x) => x.id) }) } catch (e) { toast(errorText(e), 'error') }
+    try {
+      await api.post(`/api/quiz-sets/${setId}/questions/reorder`, { ids: l.map((x) => x.id) })
+    } catch (e) {
+      setData({ ...data, questions: before })
+      toast(errorText(e), 'error')
+    }
   }
   const remove = async (q) => {
     await api.del(`/api/questions/${q.id}`)
     toast(t('deleted'))
     reload()
   }
+  const row = (q) => (
+    <>
+      <span className="pill">{q.type === 'mcq' ? 'A–E' : '___'}</span>
+      <div className="manage-main">
+        <b className="q-preview">{plain(q.stem).slice(0, 180) || '—'}</b>
+        {data.can_edit && (
+          <span className="small muted">
+            {q.type === 'mcq' ? `${t('answer_word')}: ${q.answer}` : `${t('accepted_answers')}: ${q.answers.join(', ')}`}
+            {q.card_ids.length + q.note_ids.length > 0 && ` · ${t('n_links', { n: q.card_ids.length + q.note_ids.length })}`}
+          </span>
+        )}
+      </div>
+      {data.can_edit && (
+        <div className="manage-actions">
+          <Link className="icon-btn" to={`/questions/${q.id}/edit`} aria-label={t('edit')}><Icon name="edit" size={16} /></Link>
+          <ConfirmButton className="icon-btn" onConfirm={() => remove(q)}><Icon name="trash" size={16} /></ConfirmButton>
+        </div>
+      )}
+    </>
+  )
   return (
     <div className="page narrow">
       <Link className="back-link" to={`/courses/${data.course.id}?tab=quiz`}><Icon name="left" size={16} /> {data.course.icon} {data.course.title} · {t('tab_quiz')}</Link>
@@ -677,30 +703,9 @@ export function QuizManage() {
       {!qs.length ? (
         <Empty icon="bolt" title={t('no_questions_yet')}>{t('no_questions_hint')}</Empty>
       ) : (
-        <ul className="manage-list question-list">
-          {qs.map((q, i) => (
-            <li key={q.id}>
-              <span className="pill">{q.type === 'mcq' ? 'A–E' : '___'}</span>
-              <div className="manage-main">
-                <b className="q-preview">{plain(q.stem).slice(0, 180) || '—'}</b>
-                {data.can_edit && (
-                  <span className="small muted">
-                    {q.type === 'mcq' ? `${t('answer_word')}: ${q.answer}` : `${t('accepted_answers')}: ${q.answers.join(', ')}`}
-                    {q.card_ids.length + q.note_ids.length > 0 && ` · ${t('n_links', { n: q.card_ids.length + q.note_ids.length })}`}
-                  </span>
-                )}
-              </div>
-              {data.can_edit && (
-                <div className="manage-actions">
-                  <button className="icon-btn" disabled={i === 0} onClick={() => move(i, -1)} aria-label={t('move_up')}>▲</button>
-                  <button className="icon-btn" disabled={i === qs.length - 1} onClick={() => move(i, 1)} aria-label={t('move_down')}>▼</button>
-                  <Link className="icon-btn" to={`/questions/${q.id}/edit`} aria-label={t('edit')}><Icon name="edit" size={16} /></Link>
-                  <ConfirmButton className="icon-btn" onConfirm={() => remove(q)}><Icon name="trash" size={16} /></ConfirmButton>
-                </div>
-              )}
-            </li>
-          ))}
-        </ul>
+        data.can_edit
+          ? <SortableList items={qs} onReorder={save} className="manage-list question-list" label={t('arrange')} renderItem={row} />
+          : <ul className="manage-list question-list">{qs.map((q) => <li key={q.id}>{row(q)}</li>)}</ul>
       )}
     </div>
   )

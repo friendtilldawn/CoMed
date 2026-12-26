@@ -20,7 +20,7 @@ from ..seed import seed_content
 # registration: "open" (anyone), "invite" (needs a code from Admin → Invites), "closed".
 # New accounts are always regular users; admins promote them in Admin → Users.
 SITE_DEFAULTS = {"site_name": "CoMed", "registration": "invite", "leaderboards": "1", "default_lang": "id",
-                 "default_theme": "light", "public_url": ""}
+                 "default_theme": "light", "public_url": "", "community_order": "popular"}
 INVITE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # no 0/O/1/I
 
 
@@ -33,6 +33,8 @@ def site_settings(con) -> dict:
         out["registration"] = "invite"
     if out["default_theme"] not in ("light", "dark", "auto"):
         out["default_theme"] = "light"
+    if out["community_order"] not in ("popular", "manual"):
+        out["community_order"] = "popular"
     out["allow_registration"] = out["registration"] != "closed"  # kept for older clients
     out["stage_tags"] = stage_tags(con)
     return out

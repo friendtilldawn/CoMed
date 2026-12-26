@@ -106,9 +106,27 @@ class FlagIn(BaseModel):
 @router.get("/courses")
 def my_courses(user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     active = _active(con, user)
+    # The person's own order (Discover → Joined → Arrange) first; courses joined after that follow,
+    # featured ones first.
     rows = _fetch(con, user, "me.user_id IS NOT NULL", {},
-                  "CASE c.visibility WHEN 'featured' THEN 0 ELSE 1 END, CASE c.visibility WHEN 'featured' THEN c.position END, me.joined_at, c.id")
+                  "me.position IS NULL, me.position, CASE c.visibility WHEN 'featured' THEN 0 ELSE 1 END, "
+                  "CASE c.visibility WHEN 'featured' THEN c.position END, me.joined_at, c.id")
     return [_view(con, user, r, active) for r in rows]
+
+
+class OrderIn(BaseModel):
+    ids: list[int]
+
+
+@router.put("/courses/my-order")
+def my_order(data: OrderIn, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
+    """Each person orders their own joined courses. Featured and community order is set by admins."""
+    joined = [r[0] for r in con.execute("SELECT course_id FROM course_members WHERE user_id=?", (user["id"],))]
+    ordered = [i for i in dict.fromkeys(data.ids) if i in joined][:500]
+    con.execute("UPDATE course_members SET position=NULL WHERE user_id=?", (user["id"],))
+    for pos, cid in enumerate(ordered):
+        con.execute("UPDATE course_members SET position=? WHERE user_id=? AND course_id=?", (pos, user["id"], cid))
+    return {"ok": True, "ids": ordered}
 
 
 @router.get("/courses/discover")
@@ -117,10 +135,13 @@ def discover(q: str = "", user=Depends(get_current_user), con=Depends(get_db, sc
     like = f"%{q.strip()}%"
     search = " AND (c.title LIKE :q OR c.description LIKE :q OR u.display_name LIKE :q)" if q.strip() else ""
     featured = _fetch(con, user, "c.visibility='featured'" + search, {"q": like})
+    from .auth_routes import site_settings
+    manual = site_settings(con)["community_order"] == "manual"
     community = _fetch(con, user, "c.visibility='public'" + search, {"q": like},
-                       "members_count DESC, c.updated_at DESC")
+                       "c.position, c.id" if manual else "members_count DESC, c.updated_at DESC")
     return {"featured": [_view(con, user, r, active) for r in featured],
-            "community": [_view(con, user, r, active) for r in community]}
+            "community": [_view(con, user, r, active) for r in community],
+            "community_order": "manual" if manual else "popular"}
 
 
 @router.post("/courses")
@@ -154,6 +175,7 @@ def get_course_detail(course_id: int, user=Depends(get_current_user), con=Depend
                           for k, table in (("notes", "notes"), ("guidelines", "resources"), ("videos", "videos"))}
         d["quiz_questions"] = con.execute("SELECT COUNT(*) FROM questions q JOIN quiz_sets s ON s.id=q.set_id WHERE s.course_id=?",
                                           (course_id,)).fetchone()[0]
+        d["free"] = _free_counts(con, course_id)
         return d
     row = _fetch(con, user, "c.id=:cid", {"cid": course_id})[0]
     d = _view(con, user, row, _active(con, user))
@@ -161,7 +183,18 @@ def get_course_detail(course_id: int, user=Depends(get_current_user), con=Depend
     d["materials"] = {k: con.execute(f"SELECT COUNT(*) FROM {table} WHERE course_id=? AND (private_to IS NULL OR private_to=?)",
                                      (course_id, user["id"])).fetchone()[0]
                       for k, table in (("notes", "notes"), ("guidelines", "resources"), ("videos", "videos"))}
+    d["free"] = _free_counts(con, course_id)
     return d
+
+
+def _free_counts(con, course_id) -> dict:
+    """What an editor opened to people previewing the course (free topics, subtopics, quiz topics)."""
+    return {
+        "topics": con.execute("SELECT COUNT(*) FROM systems WHERE course_id=? AND free_preview=1", (course_id,)).fetchone()[0],
+        "subtopics": con.execute("SELECT COUNT(*) FROM topics t JOIN systems s ON s.id=t.system_id "
+                                 "WHERE s.course_id=? AND (t.free_preview=1 OR s.free_preview=1)", (course_id,)).fetchone()[0],
+        "quiz": con.execute("SELECT COUNT(*) FROM quiz_sets WHERE course_id=? AND free_preview=1 AND endless_only=0", (course_id,)).fetchone()[0],
+    }
 
 
 @router.patch("/courses/{course_id}")
@@ -185,6 +218,11 @@ def update_course(course_id: int, data: CourseIn, user=Depends(get_current_user)
         elif not (is_owner or user["is_admin"]):
             raise HTTPException(403, "forbidden")
         con.execute("UPDATE courses SET visibility=? WHERE id=?", (data.visibility, course_id))
+        if data.visibility != c["visibility"] and data.visibility in ("featured", "public"):
+            # newly listed courses go to the end of the admin-set order
+            last = con.execute("SELECT COALESCE(MAX(position), -1) FROM courses WHERE visibility=? AND id!=?",
+                               (data.visibility, course_id)).fetchone()[0]
+            con.execute("UPDATE courses SET position=? WHERE id=?", (last + 1, course_id))
         if data.visibility != "featured":
             con.execute("UPDATE courses SET auto_enroll=0 WHERE id=?", (course_id,))
     if data.join_policy is not None or data.new_join_code:
@@ -466,17 +504,29 @@ def join_by_code(data: JoinIn, user=Depends(get_current_user), con=Depends(get_d
 
 @router.get("/courses/{course_id}/materials")
 def course_materials(course_id: int, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
-    """Everything to read or watch in a course: course-wide items first, then each subtopic's (and its topics')."""
-    c = require_view(con, user, course_id)
+    """Everything to read or watch in a course: course-wide items first, then each subtopic's (and its topics').
+    Someone previewing a code-only course gets only the items an editor made free."""
+    from ..perms import can_preview
+    c = get_course(con, course_id)
+    previewing = not can_view(con, user, c)
+    if previewing and not can_preview(con, user, c):
+        raise HTTPException(404, "not_found")
     ctx = ("s.name AS system_name, s.icon AS system_icon, s.position AS system_pos, t.name AS topic_name "
            "LEFT JOIN systems s ON s.id=x.system_id LEFT JOIN topics t ON t.id=x.topic_id")
     sel, joins = ctx.split(" LEFT JOIN ", 1)
     order = "ORDER BY x.system_id IS NOT NULL, s.position, x.system_id, x.topic_id IS NOT NULL, t.position, {pos} x.id"
 
+    free = ("AND ((x.topic_id IS NOT NULL AND (t.free_preview=1 OR s.free_preview=1)) "
+            "OR (x.topic_id IS NULL AND x.system_id IS NOT NULL AND s.free_preview=1)) ") if previewing else ""
+
     def q(table, cols, pos=""):
         return rows_to_list(con.execute(
-            f"SELECT {cols}, {sel} FROM {table} x LEFT JOIN {joins} WHERE x.course_id=? AND (x.private_to IS NULL OR x.private_to=?) "
-            + order.format(pos=pos), (course_id, user["id"])))
+            f"SELECT {cols}, {sel} FROM {table} x LEFT JOIN {joins} WHERE x.course_id=? AND (x.private_to IS NULL OR x.private_to=?) {free}"
+            + order.format(pos=pos), (course_id, None if previewing else user["id"])))
+    if previewing:
+        return {"preview": True, "can_edit": False, "perms": {p: False for p in perms_dict(con, user, c)},
+                "notes": q("notes", "x.id, x.kind, x.title, x.updated_at, LENGTH(x.body) AS length, x.file_orig, x.private_to, x.system_id, x.topic_id"),
+                "resources": q("resources", "x.*", "x.position,"), "videos": q("videos", "x.*", "x.position,")}
     return {
         "can_edit": can_edit(con, user, c),
         "perms": perms_dict(con, user, c),

@@ -10,7 +10,7 @@ from pydantic import BaseModel
 from ..common import (
     CATEGORIES, card_plain, get_current_user, index_card, next_position, normalize_category, unindex_item,
 )
-from ..perms import course_of_card, edit_topic, require_edit, require_view, view_topic
+from ..perms import course_of_card, edit_topic, require_edit, require_view, view_card_free, view_topic, view_topic_free
 from ..db import get_db, now, rows_to_list
 
 router = APIRouter(prefix="/api")
@@ -101,7 +101,7 @@ def _fmt(v):
 def list_cards(topic_id: int, category: str | None = None, q: str | None = None,
                user=Depends(get_current_user), con=Depends(get_db, scope="function")):
     _topic(con, topic_id)
-    view_topic(con, user, topic_id)
+    view_topic_free(con, user, topic_id)
     sql = ("SELECT c.*, COALESCE(p.state,'new') AS state, p.due, p.stability, p.lapses, p.reps, "
            "COALESCE(p.flagged,0) AS flagged, COALESCE(p.suspended,0) AS suspended "
            "FROM cards c LEFT JOIN card_progress p ON p.card_id=c.id AND p.user_id=? WHERE c.topic_id=?")
@@ -119,7 +119,7 @@ def list_cards(topic_id: int, category: str | None = None, q: str | None = None,
 
 @router.get("/cards/{card_id}")
 def get_card(card_id: int, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
-    require_view(con, user, course_of_card(con, card_id))
+    view_card_free(con, user, card_id)
     return dict(_card(con, card_id))
 
 
@@ -194,7 +194,7 @@ def _ensure_progress(con, user_id, card_id):
 
 @router.post("/cards/{card_id}/flag")
 def flag_card(card_id: int, data: FlagIn, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
-    require_view(con, user, course_of_card(con, card_id))
+    view_card_free(con, user, card_id)
     _ensure_progress(con, user["id"], card_id)
     con.execute("UPDATE card_progress SET flagged=? WHERE user_id=? AND card_id=?", (int(data.value), user["id"], card_id))
     return {"ok": True}
@@ -202,7 +202,7 @@ def flag_card(card_id: int, data: FlagIn, user=Depends(get_current_user), con=De
 
 @router.post("/cards/{card_id}/suspend")
 def suspend_card(card_id: int, data: FlagIn, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
-    require_view(con, user, course_of_card(con, card_id))
+    view_card_free(con, user, card_id)
     _ensure_progress(con, user["id"], card_id)
     con.execute("UPDATE card_progress SET suspended=? WHERE user_id=? AND card_id=?", (int(data.value), user["id"], card_id))
     return {"ok": True}

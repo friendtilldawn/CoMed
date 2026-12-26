@@ -11,6 +11,7 @@ import { useAuth, useLoad, useT, useToast } from '../context'
 import { CATEGORIES, pct, systemName } from '../util'
 import { TopicForm } from './SystemPage'
 import { SkdiChip } from '../components/Skdi'
+import { PreviewBanner, UnlockModal } from '../components/Unlock'
 
 export default function TopicPage() {
   const { id } = useParams()
@@ -22,6 +23,7 @@ export default function TopicPage() {
   const tab = sp.get('tab') || 'overview'
   const { data: topic, error, loading, reload } = useLoad(() => api.get(`/api/topics/${id}`), [id])
   const [editing, setEditing] = useState(false)
+  const [unlocking, setUnlocking] = useState(false)
 
   if (loading && !topic) return <Spinner />
   if (error) return <ErrorBox error={error} onRetry={reload} />
@@ -72,6 +74,8 @@ export default function TopicPage() {
         )}
       </header>
 
+      {topic.preview && <PreviewBanner course={topic.course} onUnlock={() => setUnlocking(true)} free="subtopic" />}
+
       {locked && (
         <div className="notice">
           <Icon name="lock" size={18} />
@@ -112,7 +116,7 @@ export default function TopicPage() {
             <Icon name="repeat" size={18} /> {t('review_n', { n: st.due })}
           </button>
         )}
-        {st.learned > 0 && (
+        {st.learned > 0 && !topic.preview && (
           <Link className="btn btn-ghost" to={`/study/drill?topic_id=${topic.id}`}>
             <Icon name="bolt" size={18} /> {t('drill')}
           </Link>
@@ -155,10 +159,10 @@ export default function TopicPage() {
             </div>
           </div>
         )}
-        {tab === 'notes' && <><NotesPanel notes={sharedOf(topic.notes)} scope={{ topic_id: topic.id }} canEdit={!!topic.perms?.notes} /><MineBox kind="notes" items={mineOf(topic.notes)} scope={{ topic_id: topic.id }} /></>}
+        {tab === 'notes' && <><NotesPanel notes={sharedOf(topic.notes)} scope={{ topic_id: topic.id }} canEdit={!!topic.perms?.notes} />{!topic.preview && <MineBox kind="notes" items={mineOf(topic.notes)} scope={{ topic_id: topic.id }} />}</>}
         {tab === 'cards' && <CardManager topic={topic} onChanged={reload} canEdit={topic.can_edit} />}
-        {tab === 'guidelines' && <><ResourceList items={sharedOf(topic.resources)} scope={{ topic_id: topic.id }} canEdit={!!topic.perms?.guidelines} onChanged={reload} /><MineBox kind="guidelines" items={mineOf(topic.resources)} scope={{ topic_id: topic.id }} onChanged={reload} /></>}
-        {tab === 'videos' && <><VideoList items={sharedOf(topic.videos)} scope={{ topic_id: topic.id }} canEdit={!!topic.perms?.videos} onChanged={reload} /><MineBox kind="videos" items={mineOf(topic.videos)} scope={{ topic_id: topic.id }} onChanged={reload} /></>}
+        {tab === 'guidelines' && <><ResourceList items={sharedOf(topic.resources)} scope={{ topic_id: topic.id }} canEdit={!!topic.perms?.guidelines} onChanged={reload} />{!topic.preview && <MineBox kind="guidelines" items={mineOf(topic.resources)} scope={{ topic_id: topic.id }} onChanged={reload} />}</>}
+        {tab === 'videos' && <><VideoList items={sharedOf(topic.videos)} scope={{ topic_id: topic.id }} canEdit={!!topic.perms?.videos} onChanged={reload} />{!topic.preview && <MineBox kind="videos" items={mineOf(topic.videos)} scope={{ topic_id: topic.id }} onChanged={reload} />}</>}
       </div>
 
       <nav className="prev-next">
@@ -166,6 +170,7 @@ export default function TopicPage() {
         {topic.next_id && <Link to={`/topics/${topic.next_id}`} className="btn btn-ghost">{t('next')} <Icon name="right" size={18} /></Link>}
       </nav>
       <TopicForm open={editing} onClose={() => setEditing(false)} systemId={topic.system_id} topic={topic} onSaved={reload} />
+      {topic.preview && <UnlockModal open={unlocking} course={topic.course} onClose={() => setUnlocking(false)} onJoined={() => { setUnlocking(false); reload() }} />}
     </div>
   )
 }

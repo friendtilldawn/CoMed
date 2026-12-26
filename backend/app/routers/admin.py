@@ -6,7 +6,7 @@ import re
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from ..common import day_start_ts, get_current_user, require_admin, user_settings
+from ..common import day_start_ts, get_current_user, require_admin, require_editor, user_settings
 from ..db import DATA_DIR, DB_PATH, get_db, now, rows_to_list, set_meta
 
 router = APIRouter(prefix="/api")
@@ -69,14 +69,34 @@ class OrderIn(BaseModel):
 
 
 @router.put("/admin/featured-order")
-def featured_order(data: OrderIn, admin=Depends(require_admin), con=Depends(get_db, scope="function")):
-    """Order of the featured courses everywhere they're listed (Discover, course switcher)."""
+def featured_order(data: OrderIn, editor=Depends(require_editor), con=Depends(get_db, scope="function")):
+    """Order of the featured courses everywhere they're listed (Discover, course switcher). Admins and site editors."""
     featured = {r[0] for r in con.execute("SELECT id FROM courses WHERE visibility='featured'")}
     ordered = [i for i in data.ids if i in featured]
     ordered += sorted(featured - set(ordered))
     for pos, cid in enumerate(ordered):
         con.execute("UPDATE courses SET position=? WHERE id=?", (pos, cid))
     return {"ok": True, "ids": ordered}
+
+
+class CommunityOrderIn(BaseModel):
+    ids: list[int] = []
+    mode: str | None = None  # "popular" goes back to most-joined-first; anything else saves `ids` as the order
+
+
+@router.put("/admin/community-order")
+def community_order(data: CommunityOrderIn, editor=Depends(require_editor), con=Depends(get_db, scope="function")):
+    """Order of community (public) courses in Discover: most joined first, or a manual order. Admins and site editors."""
+    if data.mode == "popular":
+        set_meta(con, "site_community_order", "popular")
+        return {"ok": True, "mode": "popular"}
+    public = [r[0] for r in con.execute("SELECT id FROM courses WHERE visibility='public' ORDER BY position, id")]
+    ordered = [i for i in dict.fromkeys(data.ids) if i in public]
+    ordered += [i for i in public if i not in ordered]
+    for pos, cid in enumerate(ordered):
+        con.execute("UPDATE courses SET position=? WHERE id=?", (pos, cid))
+    set_meta(con, "site_community_order", "manual")
+    return {"ok": True, "mode": "manual", "ids": ordered}
 
 
 @router.get("/admin/study-rules")
@@ -99,6 +119,7 @@ class SiteIn(BaseModel):
     default_lang: str | None = None
     default_theme: str | None = None
     public_url: str | None = None
+    community_order: str | None = None  # "popular" (most joined first) or "manual" (Admin → Courses order)
 
 
 @router.get("/admin/site")
@@ -128,6 +149,8 @@ def update_site(data: SiteIn, admin=Depends(require_admin), con=Depends(get_db, 
         set_meta(con, "site_leaderboards", "1" if data.leaderboards else "0")
     if data.default_lang in ("id", "en"):
         set_meta(con, "site_default_lang", data.default_lang)
+    if data.community_order in ("popular", "manual"):
+        set_meta(con, "site_community_order", data.community_order)
     return site_settings(con)
 
 
@@ -326,3 +349,139 @@ def order_stage_tags(data: TagOrderIn, admin=Depends(require_admin), con=Depends
     for pos, k in enumerate(ordered):
         con.execute("UPDATE stage_tags SET position=? WHERE key=?", (pos, k))
     return _tags_out(con)
+
+
+# ------------------------------------------------------------------ sales (join codes across all courses)
+WEEK = 7 * 86400
+
+
+def _code_where(t: int, course_id: int | None, status: str, q: str):
+    """SQL filter for the codes list. Status is worked out the same way as on the course's own code panel."""
+    where, args = ["1=1"], []
+    if course_id:
+        where.append("j.course_id=?")
+        args.append(course_id)
+    used = "(j.max_uses IS NOT NULL AND j.uses>=j.max_uses)"
+    expired = f"(j.expires_at IS NOT NULL AND j.expires_at<{int(t)})"
+    if status == "active":
+        where.append(f"j.revoked=0 AND NOT {used} AND NOT {expired}")
+    elif status == "used":
+        where.append(f"j.revoked=0 AND {used}")
+    elif status == "expired":
+        where.append(f"j.revoked=0 AND NOT {used} AND {expired}")
+    elif status == "revoked":
+        where.append("j.revoked=1")
+    q = (q or "").strip()[:60]
+    if q:
+        like = f"%{q}%"
+        where.append("(j.code LIKE ? OR j.note LIKE ? OR EXISTS (SELECT 1 FROM course_code_redemptions d JOIN users u ON u.id=d.user_id "
+                     "WHERE d.code_id=j.id AND (u.display_name LIKE ? OR u.username LIKE ?)))")
+        args += [like, like, like, like]
+    return " AND ".join(where), args
+
+
+def _codes_page(con, t, course_id, status, q, limit, offset):
+    where, args = _code_where(t, course_id, status, q)
+    total = con.execute(f"SELECT COUNT(*) FROM course_join_codes j WHERE {where}", args).fetchone()[0]
+    rows = rows_to_list(con.execute(
+        f"SELECT j.*, c.title AS course_title, c.icon AS course_icon, COALESCE(u.display_name, u.username) AS created_by_name "
+        f"FROM course_join_codes j JOIN courses c ON c.id=j.course_id LEFT JOIN users u ON u.id=j.created_by "
+        f"WHERE {where} ORDER BY j.id DESC LIMIT ? OFFSET ?", [*args, limit, offset]))
+    if rows:
+        marks = ",".join("?" * len(rows))
+        used_by: dict[int, list] = {}
+        for code_id, name, ts in con.execute(
+                f"SELECT d.code_id, COALESCE(u.display_name, u.username), d.redeemed_at FROM course_code_redemptions d "
+                f"JOIN users u ON u.id=d.user_id WHERE d.code_id IN ({marks}) ORDER BY d.redeemed_at", [r["id"] for r in rows]):
+            used_by.setdefault(code_id, []).append({"name": name, "at": ts})
+        from .courses import _code_status
+        for r in rows:
+            r["status"] = _code_status(r, t)
+            r["used_by"] = used_by.get(r["id"], [])
+    return total, rows
+
+
+@router.get("/admin/sales")
+def sales(admin=Depends(require_admin), con=Depends(get_db, scope="function")):
+    """Everything about code sales at a glance: per course and in total, joins per week, the latest redemptions."""
+    from .courses import _code_status
+    t = now()
+    courses = rows_to_list(con.execute(
+        "SELECT c.id, c.title, c.icon, c.color, c.visibility, c.join_policy, c.price_text, c.buy_url, "
+        "(SELECT COUNT(*) FROM course_members m WHERE m.course_id=c.id) AS members "
+        "FROM courses c WHERE c.join_policy='code' OR COALESCE(c.price_text,'')!='' "
+        "OR EXISTS (SELECT 1 FROM course_join_codes j WHERE j.course_id=c.id) "
+        "ORDER BY CASE c.visibility WHEN 'featured' THEN 0 WHEN 'public' THEN 1 ELSE 2 END, c.position, c.id"))
+    by_id = {}
+    for c in courses:
+        c.update({"codes": {"total": 0, "active": 0, "used": 0, "expired": 0, "revoked": 0}, "redeemed": 0,
+                  "redeemed_30d": 0, "buyers": 0, "last_redeemed_at": None, "weeks": [0] * 8})
+        by_id[c["id"]] = c
+    total = {"courses": len(courses), "on_code": sum(1 for c in courses if c["join_policy"] == "code"),
+             "codes": {"total": 0, "active": 0, "used": 0, "expired": 0, "revoked": 0},
+             "redeemed": 0, "redeemed_30d": 0, "redeemed_7d": 0, "weeks": [0] * 8}
+    for r in con.execute("SELECT * FROM course_join_codes").fetchall():
+        st = _code_status(r, t)
+        total["codes"]["total"] += 1
+        total["codes"][st] += 1
+        c = by_id.get(r["course_id"])
+        if c:
+            c["codes"]["total"] += 1
+            c["codes"][st] += 1
+    buyers: dict[int, set] = {}
+    for cid, uid, ts in con.execute("SELECT j.course_id, d.user_id, d.redeemed_at FROM course_code_redemptions d "
+                                    "JOIN course_join_codes j ON j.id=d.code_id"):
+        ts = ts or 0
+        w = (t - ts) // WEEK
+        total["redeemed"] += 1
+        total["redeemed_30d"] += ts >= t - 30 * 86400
+        total["redeemed_7d"] += ts >= t - WEEK
+        if 0 <= w < 8:
+            total["weeks"][7 - w] += 1
+        c = by_id.get(cid)
+        if not c:
+            continue
+        c["redeemed"] += 1
+        c["redeemed_30d"] += ts >= t - 30 * 86400
+        c["last_redeemed_at"] = max(c["last_redeemed_at"] or 0, ts) or None
+        if 0 <= w < 8:
+            c["weeks"][7 - w] += 1
+        buyers.setdefault(cid, set()).add(uid)
+    for cid, s in buyers.items():
+        by_id[cid]["buyers"] = len(s)
+    recent = rows_to_list(con.execute(
+        "SELECT d.redeemed_at, j.code, j.note, c.id AS course_id, c.title AS course_title, c.icon AS course_icon, "
+        "u.id AS user_id, COALESCE(u.display_name, u.username) AS name, u.avatar "
+        "FROM course_code_redemptions d JOIN course_join_codes j ON j.id=d.code_id JOIN courses c ON c.id=j.course_id "
+        "JOIN users u ON u.id=d.user_id ORDER BY d.redeemed_at DESC LIMIT 15"))
+    return {"total": total, "courses": courses, "recent": recent}
+
+
+@router.get("/admin/codes")
+def all_codes(course_id: int | None = None, status: str = "", q: str = "", limit: int = 100, offset: int = 0,
+              admin=Depends(require_admin), con=Depends(get_db, scope="function")):
+    """Join codes across every course, newest first, with filters."""
+    limit = max(1, min(int(limit), 500))
+    total, rows = _codes_page(con, now(), course_id, status, q, limit, max(0, int(offset)))
+    return {"total": total, "codes": rows}
+
+
+@router.get("/admin/codes.csv")
+def all_codes_csv(course_id: int | None = None, status: str = "", q: str = "",
+                  admin=Depends(require_admin), con=Depends(get_db, scope="function")):
+    import csv
+    import io
+    from datetime import datetime, timezone
+    from fastapi.responses import Response
+    _, rows = _codes_page(con, now(), course_id, status, q, 20000, 0)
+    safe = lambda v: "'" + v if (v or "")[:1] in ("=", "+", "-", "@") else (v or "")  # noqa: E731 — no spreadsheet formulas
+    fmt = lambda ts: datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%d") if ts else ""  # noqa: E731
+    out = io.StringIO()
+    w = csv.writer(out)
+    w.writerow(["course", "code", "note", "status", "uses", "max_uses", "expires", "created", "used_by", "first_used"])
+    for r in rows:
+        w.writerow([safe(r["course_title"]), r["code"], safe(r["note"]), r["status"], r["uses"], r["max_uses"] or "",
+                    fmt(r["expires_at"]), fmt(r["created_at"]), safe("; ".join(x["name"] for x in r["used_by"])),
+                    fmt(r["used_by"][0]["at"]) if r["used_by"] else ""])
+    return Response("\ufeff" + out.getvalue(), media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": 'attachment; filename="comed-codes.csv"'})

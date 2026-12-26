@@ -6,7 +6,7 @@ from pydantic import BaseModel
 from ..common import card_plain, get_current_user
 from ..db import get_db, now, rows_to_list
 from ..notify import notify
-from ..perms import can_edit, course_of_card, get_course, require_view
+from ..perms import can_edit, course_of_card, get_course, require_view, view_card_free
 
 router = APIRouter(prefix="/api")
 
@@ -34,10 +34,10 @@ def _editable_course_ids(con, user) -> list[int] | None:
 
 @router.get("/cards/{card_id}/reports")
 def card_report_state(card_id: int, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
-    course = require_view(con, user, course_of_card(con, card_id))
+    course, previewing = view_card_free(con, user, card_id)
     mine = {r["kind"]: dict(r) for r in con.execute(
         "SELECT id, kind, reason, note FROM card_reports WHERE card_id=? AND user_id=? AND status='open'", (card_id, user["id"]))}
-    editor = can_edit(con, user, course)
+    editor = can_edit(con, user, course) and not previewing
     card = con.execute("SELECT c.disabled, c.disabled_at, c.disabled_note, u.display_name AS by_name FROM cards c "
                        "LEFT JOIN users u ON u.id=c.disabled_by WHERE c.id=?", (card_id,)).fetchone()
     hidden = con.execute("SELECT suspended FROM card_progress WHERE user_id=? AND card_id=?", (user["id"], card_id)).fetchone()
@@ -71,10 +71,10 @@ def disable_card(card_id: int, data: DisableIn, user=Depends(get_current_user), 
 
 @router.post("/cards/{card_id}/report")
 def report_card(card_id: int, data: ReportIn, user=Depends(get_current_user), con=Depends(get_db, scope="function")):
-    course = require_view(con, user, course_of_card(con, card_id))
+    course, previewing = view_card_free(con, user, card_id)
     if data.kind not in KINDS:
         raise HTTPException(400, "invalid_kind")
-    if data.kind == "edit" and not can_edit(con, user, course):
+    if data.kind == "edit" and (previewing or not can_edit(con, user, course)):
         raise HTTPException(403, "forbidden")
     reason = data.reason if data.reason in REASONS else "other"
     note = (data.note or "").strip()[:1000]
@@ -104,7 +104,7 @@ def _tell_editors(con, reporter, course, reason):
 
 @router.delete("/cards/{card_id}/report")
 def withdraw(card_id: int, kind: str = "report", user=Depends(get_current_user), con=Depends(get_db, scope="function")):
-    require_view(con, user, course_of_card(con, card_id))
+    view_card_free(con, user, card_id)
     con.execute("DELETE FROM card_reports WHERE card_id=? AND user_id=? AND kind=? AND status='open'", (card_id, user["id"], kind))
     return {"ok": True}
 

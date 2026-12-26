@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react'
 import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api } from '../api'
 import Icon from '../components/Icon'
+import SortableList from '../components/SortableList'
+import CourseOrder from '../components/CourseOrder'
 import { FocusPicker, useFocusSetter } from '../components/Focus'
 import { Avatar } from '../components/Social'
 import { Bar, ConfirmButton, Empty, ErrorBox, Field, Modal, Spinner, Tabs } from '../components/ui'
@@ -138,6 +140,9 @@ export function Discover() {
   }, [q])
 
   const notJoined = (list) => (list || []).filter((c) => !c.joined)
+  const { user } = useAuth()
+  const [ordering, setOrdering] = useState(false)
+  const canOrder = !!(user?.is_admin || user?.can_edit)
 
   return (
     <div className="page">
@@ -155,30 +160,25 @@ export function Discover() {
 
       <Packages />
 
-      {mine.data?.length > 0 && (
-        <section className="stack">
-          <h2 className="section-title">{t('my_courses')}</h2>
-          <div className="course-grid">
-            {mine.data.map((c) => <CourseCard key={c.id} c={c} onChanged={mine.reload} />)}
-          </div>
-        </section>
-      )}
-
       <div className="search-box">
         <Icon name="search" />
         <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={t('search_courses')} />
       </div>
 
-      {disc.loading && !disc.data ? <Spinner /> : disc.error ? <ErrorBox error={disc.error} onRetry={disc.reload} /> : (
+      {ordering ? <CourseOrder onDone={() => { setOrdering(false); disc.reload() }} /> : disc.loading && !disc.data ? <Spinner /> : disc.error ? <ErrorBox error={disc.error} onRetry={disc.reload} /> : (
         <>
           <section className="stack">
-            <h2 className="section-title"><Icon name="star" size={18} /> {t('featured_courses')}</h2>
+            <div className="week-head">
+              <h2 className="section-title"><Icon name="star" size={18} /> {t('featured_courses')}</h2>
+              {canOrder && <button className="btn btn-ghost btn-small" onClick={() => setOrdering(true)}><Icon name="grip" size={16} /> {t('adm_arrange_discover')}</button>}
+            </div>
             {notJoined(disc.data.featured).length === 0 ? (
               <p className="muted small">{disc.data.featured.length ? t('featured_all_joined') : t('no_featured')}</p>
             ) : (
               <div className="course-grid">{notJoined(disc.data.featured).map((c) => <CourseCard key={c.id} c={c} />)}</div>
             )}
           </section>
+          <JoinedCourses mine={mine} term={term} />
           <section className="stack">
             <h2 className="section-title"><Icon name="users" size={18} /> {t('community_courses')}</h2>
             {notJoined(disc.data.community).length === 0 ? (
@@ -194,14 +194,70 @@ export function Discover() {
   )
 }
 
+/** Courses you've joined. Only this section can be put in your own order (Featured and Community are ordered by admins). */
+function JoinedCourses({ mine, term }) {
+  const { t, errorText } = useT()
+  const toast = useToast()
+  const [arranging, setArranging] = useState(false)
+  const list = mine.data || []
+  if (!list.length) return null
+  const needle = term.toLowerCase()
+  const shown = needle ? list.filter((c) => `${c.title} ${c.description || ''}`.toLowerCase().includes(needle)) : list
+  const save = async (l) => {
+    const before = list
+    mine.setData(l)
+    try {
+      await api.put('/api/courses/my-order', { ids: l.map((c) => c.id) })
+    } catch (e) {
+      mine.setData(before)
+      toast(errorText(e), 'error')
+    }
+  }
+  return (
+    <section className="stack joined-courses">
+      <div className="week-head">
+        <h2 className="section-title"><Icon name="check" size={18} /> {t('joined_courses')}</h2>
+        {list.length > 1 && (
+          <button className={`btn btn-ghost btn-small ${arranging ? 'on' : ''}`} onClick={() => setArranging((a) => !a)}>
+            <Icon name={arranging ? 'check' : 'grip'} size={16} /> {arranging ? t('done') : t('arrange')}
+          </button>
+        )}
+      </div>
+      {arranging ? (
+        <>
+          <p className="small muted sort-hint">{t('joined_arrange_hint')}</p>
+          <SortableList items={list} onReorder={save} className="manage-list" label={t('joined_courses')}
+            renderItem={(c) => (
+              <div className="course-sort-row grow" style={{ '--course-color': c.color }}>
+                <span className="course-icon">{c.icon}</span>
+                <div className="admin-course-body">
+                  <b>{c.title}</b>
+                  <span className="small muted">{c.systems_count} {t('systems_lc')} · {c.cards_count} {t('cards')}</span>
+                </div>
+                {c.active && <span className="pill pill-brand">{t('active')}</span>}
+              </div>
+            )} />
+        </>
+      ) : shown.length ? (
+        <div className="course-grid">{shown.map((c) => <CourseCard key={c.id} c={c} onChanged={mine.reload} />)}</div>
+      ) : (
+        <p className="muted small">{t('no_results')}</p>
+      )}
+    </section>
+  )
+}
+
 // ------------------------------------------------------------------ course switcher
 function CourseSwitcher({ current }) {
   const { t } = useT()
   const nav = useNavigate()
   const [open, setOpen] = useState(false)
   const mine = useLoad(() => (open ? api.get('/api/courses') : Promise.resolve(null)), [open])
+  const { user } = useAuth()
+  const focus = user?.settings?.focus_course_ids || []
   const pick = async (c) => {
-    await api.post(`/api/courses/${c.id}/activate`)
+    // with a focus, the current course follows the focus
+    if (!focus.length || focus.includes(c.id)) await api.post(`/api/courses/${c.id}/activate`)
     setOpen(false)
     nav(`/courses/${c.id}`)
   }
@@ -250,11 +306,6 @@ export function CoursePage() {
   const glance = useLoad(() => (glanceOn ? api.get(`/api/courses/${id}/board-glance`) : Promise.resolve(null)), [id, glanceOn])
   const g = glance.data?.enabled ? glance.data : null
 
-  useEffect(() => {
-    // Opening a joined course makes it the active one.
-    if (c?.joined && !c.active) api.post(`/api/courses/${c.id}/activate`).catch(() => {})
-  }, [c?.id, c?.joined]) // eslint-disable-line react-hooks/exhaustive-deps
-
   if (loading && !c) return <Spinner />
   if (error) return <ErrorBox error={error} onRetry={reload} />
 
@@ -270,7 +321,7 @@ export function CoursePage() {
   const ask = () => setUnlocking(true)
   const tabs = [
     { id: 'systems', label: t('tab_systems'), icon: 'grid', count: c.systems.length },
-    { id: 'quiz', label: t('tab_quiz'), icon: locked ? 'lock' : 'bolt' },
+    { id: 'quiz', label: t('tab_quiz'), icon: locked && !c.free?.quiz ? 'lock' : 'bolt' },
     { id: 'notes', label: t('tab_notes'), icon: 'book', count: m.notes || undefined },
     { id: 'guidelines', label: t('tab_guidelines'), icon: 'file', count: m.guidelines || undefined },
     { id: 'videos', label: t('tab_videos'), icon: 'play', count: m.videos || undefined },
@@ -310,7 +361,7 @@ export function CoursePage() {
 
       <div className="cta-row">
         {locked ? (
-          <PreviewBanner course={c} onUnlock={ask} />
+          <PreviewBanner course={c} onUnlock={ask} free={c.free && (c.free.subtopics || c.free.quiz) ? 'some' : null} />
         ) : !c.joined ? (
           <button className="btn btn-primary btn-lg" onClick={join}><Icon name="plus" size={18} /> {t('join_course')}</button>
         ) : (
@@ -339,7 +390,7 @@ export function CoursePage() {
         {shownTab === 'systems' && <SystemList course={c} systems={c.systems} onChanged={reload} where={g?.where} />}
         {shownTab === 'quiz' && <QuizTab course={c} onLocked={ask} board={showBoard && c.joined ? <QuizBoardCard course={c} onOpen={() => setSp({ tab: 'leaderboard', board: 'quiz' }, { replace: true })} /> : null} />}
         {['notes', 'guidelines', 'videos'].includes(shownTab) && (locked
-          ? <LockedMaterials kind={shownTab} count={m[shownTab]} onUnlock={ask} />
+          ? <><CourseMaterials course={c} kind={shownTab} preview /><LockedMaterials kind={shownTab} count={m[shownTab]} onUnlock={ask} /></>
           : <CourseMaterials course={c} kind={shownTab} onChanged={reload} />)}
         {shownTab === 'leaderboard' && showBoard && <Leaderboard course={c} onChanged={reload} />}
         {shownTab === 'about' && <CourseAbout course={c} onChanged={reload} />}
@@ -385,12 +436,40 @@ function JoinGate({ course, onJoined }) {
 }
 
 // ------------------------------------------------------------------ notes / guidelines / videos for the whole course
-function CourseMaterials({ course, kind, onChanged }) {
+/** Free items in a locked course, grouped by topic, above the locked list. */
+function FreeMaterials({ kind, items }) {
+  const { t } = useT()
+  if (!items?.length) return null
+  const groups = []
+  for (const x of items) {
+    let g = groups[groups.length - 1]
+    if (!g || g.id !== x.system_id) groups.push((g = { id: x.system_id, name: x.system_name, icon: x.system_icon, items: [] }))
+    g.items.push(x)
+  }
+  const list = (arr) => kind === 'notes' ? <NotesPanel notes={arr} scope={{}} canEdit={false} compactEmpty />
+    : kind === 'guidelines' ? <ResourceList items={arr} canEdit={false} showContext compactEmpty /> : <VideoList items={arr} canEdit={false} showContext compactEmpty />
+  return (
+    <div className="stack course-materials free-materials">
+      <p className="free-head"><Icon name="gift" size={18} /> <b>{t('free_to_try')}</b></p>
+      {groups.map((g) => (
+        <section key={g.id} className="mat-group">
+          <h3 className="mat-group-head"><Link to={`/systems/${g.id}?tab=${kind}`}><span>{g.icon}</span> {g.name}</Link></h3>
+          {list(g.items)}
+        </section>
+      ))}
+    </div>
+  )
+}
+
+/** preview: someone previewing a locked course; shows only the items an editor made free (or nothing). */
+function CourseMaterials({ course, kind, onChanged, preview }) {
   const { t } = useT()
   const { data, loading, error, reload } = useLoad(() => api.get(`/api/courses/${course.id}/materials`), [course.id])
+  if (preview && (!data || error)) return null
   if (loading && !data) return <Spinner />
   if (error) return <ErrorBox error={error} onRetry={reload} />
   const all = data[kind === 'guidelines' ? 'resources' : kind]
+  if (preview) return <FreeMaterials kind={kind} items={all} />
   const items = sharedOf(all)
   const myItems = mineOf(all)
   const canEdit = !!data.perms?.[kind === 'guidelines' ? 'guidelines' : kind]

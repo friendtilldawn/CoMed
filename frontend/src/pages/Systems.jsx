@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api } from '../api'
 import Icon from '../components/Icon'
+import SortableList from '../components/SortableList'
 import { Bar, Empty, Field, Modal } from '../components/ui'
 import { useT, useToast } from '../context'
 import { systemName } from '../util'
@@ -50,8 +51,20 @@ export function SystemForm({ open, onClose, system, onSaved, courseId }) {
         <Field label={t('description')}>
           <textarea rows={2} value={v.description || ''} onChange={set('description')} />
         </Field>
+        <FreePreviewCheck value={v.free_preview} onChange={(on) => setF({ ...v, free_preview: on })} hint={t('free_preview_topic_hint')} />
       </div>
     </Modal>
+  )
+}
+
+/** "Free preview": people previewing a code-only course may open this without a code. */
+export function FreePreviewCheck({ value, onChange, hint }) {
+  const { t } = useT()
+  return (
+    <div className="field">
+      <label className="check"><input type="checkbox" checked={!!value} onChange={(e) => onChange(e.target.checked)} /> <Icon name="gift" size={16} /> {t('free_preview_label')}</label>
+      <span className="field-hint">{hint}</span>
+    </div>
   )
 }
 
@@ -68,19 +81,22 @@ function TopicFaces({ people }) {
 }
 
 export default function SystemList({ course, systems, onChanged, where }) {
-  const { t, lang } = useT()
+  const { t, lang, errorText } = useT()
   const [adding, setAdding] = useState(false)
   const [editMode, setEditMode] = useState(false)
   const [list, setList] = useState(systems)
   if (list !== systems && !editMode) setList(systems)
 
-  const move = async (i, dir) => {
-    const l = [...list]
-    const j = i + dir
-    if (j < 0 || j >= l.length) return
-    ;[l[i], l[j]] = [l[j], l[i]]
+  const toast = useToast()
+  const save = async (l) => {
+    const before = list
     setList(l)
-    await api.post('/api/systems/reorder', { ids: l.map((s) => s.id) })
+    try {
+      await api.post('/api/systems/reorder', { ids: l.map((s) => s.id) })
+    } catch (e) {
+      setList(before)
+      toast(errorText(e), 'error')
+    }
   }
 
   const ordered = editMode ? list : [...list.filter((s) => s.stats.total > 0), ...list.filter((s) => s.stats.total === 0)]
@@ -102,21 +118,36 @@ export default function SystemList({ course, systems, onChanged, where }) {
           </Link>
         </div>
       )}
+      {editMode && <p className="small muted sort-hint">{t('arrange_hint')}</p>}
       {list.length === 0 ? (
         <Empty icon="grid" title={t('no_systems')}>{course.can_edit ? t('no_systems_hint') : ''}</Empty>
+      ) : editMode ? (
+        <SortableList items={list} onReorder={save} className="system-list" itemClassName="system-row" label={t('arrange')}
+          renderItem={(s) => (
+            <div className="system-link" style={{ '--sys-color': s.color }}>
+              <span className="system-icon">{s.icon}</span>
+              <div className="system-body">
+                <div className="system-title"><h3>{systemName(s, lang)}</h3></div>
+                <span className="muted small">{s.topic_count} {t('topics')} · {s.stats.total} {t('cards')}</span>
+              </div>
+            </div>
+          )} />
       ) : (
         <ul className="system-list">
-          {ordered.map((s, i) => {
+          {ordered.map((s) => {
             const st = s.stats
             const prog = st.total ? st.learned / st.total : 0
             return (
               <li key={s.id} className="system-row" style={{ '--sys-color': s.color }}>
                 <Link to={`/systems/${s.id}`} className="system-link">
-                  <span className="system-icon">{s.icon}{course.locked && <span className="system-lock" aria-label={t('locked_chip')}><Icon name="lock" size={12} stroke={2.6} /></span>}</span>
+                  <span className="system-icon">{s.icon}{course.locked && !s.free_topics && <span className="system-lock" aria-label={t('locked_chip')}><Icon name="lock" size={12} stroke={2.6} /></span>}</span>
                   <div className="system-body">
                     <div className="system-title">
                       <h3>{systemName(s, lang)}</h3>
                       {st.due > 0 && <span className="pill pill-amber">{st.due} {t('due_short')}</span>}
+                      {s.free_topics > 0 && (course.locked || (course.can_edit && course.join_policy !== 'open')) && (
+                        <span className="free-tag">{s.free_preview ? t('free_tag') : t('n_free', { n: s.free_topics })}</span>
+                      )}
                       {!editMode && <TopicFaces people={where?.[String(s.id)]} />}
                     </div>
                     <span className="muted small">
@@ -126,12 +157,6 @@ export default function SystemList({ course, systems, onChanged, where }) {
                     {st.total > 0 && !course.locked && <Bar value={prog} color={s.color} label={t('learned')} />}
                   </div>
                 </Link>
-                {editMode && (
-                  <div className="reorder">
-                    <button className="icon-btn" onClick={() => move(i, -1)} aria-label="Up">▲</button>
-                    <button className="icon-btn" onClick={() => move(i, 1)} aria-label="Down">▼</button>
-                  </div>
-                )}
               </li>
             )
           })}

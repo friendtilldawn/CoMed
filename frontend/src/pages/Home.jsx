@@ -153,6 +153,7 @@ function FocusCard({ fo, d, onEdit }) {
   const { t, lang } = useT()
   const nav = useNavigate()
   const st = fo.stats || {}
+  const current = (d.courses || []).find((c) => c.active) || fo.courses[0]
   const fmt = (x) => new Date(x + 'T00:00').toLocaleDateString(lang === 'id' ? 'id-ID' : 'en-GB', { day: 'numeric', month: 'short' })
   return (
     <section className="rotation focus-card">
@@ -170,7 +171,7 @@ function FocusCard({ fo, d, onEdit }) {
           </div>
         )}
       </div>
-      {fo.name && fo.courses.length > 0 && (
+      {fo.courses.length > 1 && (
         <div className="focus-course-chips">
           {fo.courses.map((c) => <Link key={c.id} to={`/courses/${c.id}`} className="pill" style={{ '--course-color': c.color }}>{c.icon} {c.title}</Link>)}
         </div>
@@ -186,6 +187,11 @@ function FocusCard({ fo, d, onEdit }) {
         {d.continue && (
           <button className="btn btn-primary" onClick={() => nav(`/study/learn?topic_id=${d.continue.topic_id}`)}>
             <Icon name="book" size={18} /> {t('continue_topic', { name: d.continue.topic_name })}
+          </button>
+        )}
+        {current && (
+          <button className="btn btn-ghost" onClick={() => nav(`/courses/${current.id}`)}>
+            <Icon name="layers" size={16} /> {fo.courses.length > 1 ? t('open_named_course', { name: current.title }) : t('open_course')}
           </button>
         )}
         <button className="btn btn-ghost" onClick={onEdit}><Icon name="target" size={16} /> {t('change_focus')}</button>
@@ -221,24 +227,25 @@ function HomeCourses({ d, onFocus }) {
   const focused = list.filter((c) => c.focused)
   const focusDue = focused.reduce((n, c) => n + c.due, 0)
   const focusNew = focused.reduce((n, c) => n + c.new, 0)
+  const current = list.find((c) => c.active) || list[0]
   return (
     <section className="home-courses">
       <div className="week-head">
         <h2 className="section-title">{focused.length ? t('your_focus') : t('your_courses_home')}</h2>
         <button className="btn btn-ghost btn-small" onClick={onFocus}><Icon name="target" size={16} /> {focused.length ? t('change_focus') : t('set_focus')}</button>
       </div>
-      {focused.length > 0 && (
-        <div className="focus-actions">
-          {focusDue > 0 && <button className="btn btn-primary btn-small" onClick={() => nav('/study/review?focus=1')}><Icon name="repeat" size={16} /> {t('review_focus', { n: focusDue })}</button>}
-          {focusNew > 0 && <button className="btn btn-ghost btn-small" onClick={() => nav('/study/learn?focus=1')}><Icon name="book" size={16} /> {t('learn_focus')}</button>}
-        </div>
-      )}
+      <div className="focus-actions">
+        {focused.length > 0 && focusDue > 0 && <button className="btn btn-primary btn-small" onClick={() => nav('/study/review?focus=1')}><Icon name="repeat" size={16} /> {t('review_focus', { n: focusDue })}</button>}
+        {focused.length > 0 && focusNew > 0 && <button className="btn btn-ghost btn-small" onClick={() => nav('/study/learn?focus=1')}><Icon name="book" size={16} /> {t('learn_focus')}</button>}
+        {current && <button className="btn btn-ghost btn-small" onClick={() => nav(`/courses/${current.id}`)}><Icon name="layers" size={16} /> {t('open_named_course', { name: current.title })}</button>}
+      </div>
       <div className="hc-row">
         {list.map((c) => (
           <Link key={c.id} to={`/courses/${c.id}`} className={`hc-card ${c.focused ? 'focused' : ''}`} style={{ '--course-color': c.color }}>
             <span className="hc-top">
               <span className="hc-icon">{c.icon}</span>
               {c.focused && <span className="hc-star" title={t('in_focus')}><Icon name="target" size={14} /></span>}
+              {c.active && <span className="hc-current">{t('current_course')}</span>}
             </span>
             <b className="hc-title">{c.title}</b>
             <span className="small muted">{c.subtopics} {t('systems_lc')}{c.due ? ` · ${t('n_due', { n: c.due })}` : ''}</span>

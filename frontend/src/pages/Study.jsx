@@ -39,7 +39,10 @@ function scopeParams(sp) {
     focus: sp.get('focus') || undefined }
 }
 
-function exitPath(sp) {
+/** Where "Finish" / close goes. A session on one subtopic goes back to its topic's roadmap (not into the
+ *  subtopic page), with that bubble highlighted. */
+function exitPath(sp, systemId) {
+  if (sp.get('topic_id') && systemId) return `/systems/${systemId}?from=${sp.get('topic_id')}`
   if (sp.get('topic_id')) return `/topics/${sp.get('topic_id')}`
   if (sp.get('system_id')) return `/systems/${sp.get('system_id')}`
   if (sp.get('course_id')) return `/courses/${sp.get('course_id')}`
@@ -187,7 +190,7 @@ export function LearnSession() {
   const [answered, setAnswered] = useState(0)
   const [loadedSize, setLoadedSize] = useState(null)
   const shownAt = useRef(Date.now())
-  const exit = () => nav(exitPath(sp))
+  const exit = () => nav(exitPath(sp, data?.scope?.topic?.system_id || data?.cards?.[0]?.system_id))
 
   const load = useCallback(
     async (override = false, autoStart = false) => {
@@ -337,6 +340,7 @@ export function LearnSession() {
             <button className="btn btn-primary btn-lg" onClick={() => (size === loadedSize ? setPhase('read') : load(false, true))}>
               {t('start_reading')} <kbd className="desk-kbd">Enter</kbd>
             </button>
+            <button className="btn btn-ghost" onClick={exit}>{t('back')}</button>
           </div>
         </div>
       </div>
@@ -433,7 +437,9 @@ export function ReviewSession() {
   const [stats, setStats] = useState({ done: 0, again: 0, ms: 0 })
   const [initialTotal, setInitialTotal] = useState(0)
   const shownAt = useRef(Date.now())
-  const exit = () => nav(exitPath(sp))
+  const systemOf = useRef(null)
+  if (!systemOf.current && queue[0]?.system_id) systemOf.current = queue[0].system_id
+  const exit = () => nav(exitPath(sp, systemOf.current))
   const ahead = Number(sp.get('ahead')) || 0
 
   const load = useCallback(async () => {
@@ -607,7 +613,9 @@ export function DrillSession() {
   const [total, setTotal] = useState(0)
   useStudyClock('cards', queue[0]?.course_id, phase === 'run' && queue.length > 0)
   const shownAt = useRef(Date.now())
-  const exit = () => nav(exitPath(sp))
+  const systemOf = useRef(null)
+  if (!systemOf.current && queue[0]?.system_id) systemOf.current = queue[0].system_id
+  const exit = () => nav(exitPath(sp, systemOf.current))
   const autostart = useRef(!!(sp.get('categories') || sp.get('source')))
 
   const start = useCallback(
